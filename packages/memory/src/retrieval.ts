@@ -82,20 +82,20 @@ const COVERAGE_LIFT = 0.3;
 /** Below this many search terms a query is a follow-up that needs its conversation context. */
 const SHORT_QUERY_TERMS = 8;
 /** Minimum background sample count required before applying dynamic Z-score gating. */
-const VECTOR_ZSCORE_MIN_SAMPLES = 6;
+const VECTOR_ZSCORE_MIN_SAMPLES = 30;
 /** Standard deviations above the trimmed background mean required to pass vector gating. */
 const VECTOR_ZSCORE_K = 1.5;
 const LOCAL_ONNX_HYBRID_VECTOR_FLOOR = 0.75;
 const LOCAL_ONNX_HYBRID_KEYWORD_FLOOR = 0.03;
 
 /**
- * Estimates the irrelevant background similarity floor from the lower 90% of scores
+ * Estimates the irrelevant background similarity floor from the lower 80% of scores
  * so any embedding model or corpus scale self-calibrates without a hardcoded constant.
  */
 export function computeDynamicVectorFloor(scores: readonly number[], k = VECTOR_ZSCORE_K): number {
   if (scores.length < VECTOR_ZSCORE_MIN_SAMPLES) return 0;
   const sorted = [...scores].sort((a, b) => a - b);
-  const bgCount = Math.max(4, Math.floor(sorted.length * 0.9));
+  const bgCount = Math.max(10, Math.floor(sorted.length * 0.8));
   let sum = 0;
   for (let i = 0; i < bgCount; i++) sum += sorted[i]!;
   const mean = sum / bgCount;
