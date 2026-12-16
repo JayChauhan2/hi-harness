@@ -57,7 +57,11 @@ const previewStopwords = new Set([
   'should',
 ]);
 
-function centerExcerpt(content: string, query: string, maxBytes = memoryInjectionPreviewBytes) {
+export function centerExcerpt(
+  content: string,
+  query: string,
+  maxBytes = memoryInjectionPreviewBytes,
+) {
   if (Buffer.byteLength(content, 'utf8') <= maxBytes) return content;
   const rawTerms = query.toLowerCase().match(/[a-z0-9]{3,}|[\u4e00-\u9fff]{2,}/g) ?? [];
   const terms = [...new Set(rawTerms.filter((w) => !previewStopwords.has(w)))];

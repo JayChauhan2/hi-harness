@@ -1032,6 +1032,7 @@ test('memory_get resolves short tags in batch or single mode and scopes original
   assert.equal(batch.isError, false);
   assert.equal(batch.output.items.length, 1);
   assert.equal(batch.output.items[0].id, 'M1');
+  assert.equal(batch.output.items[0].text, undefined);
   assert.equal(batch.output.items[0].evidence[0].quote, 'I use Pomodoro for coding.');
   assert.equal(batch.output.originalChunks.length, 1);
   assert.match(batch.output.originalChunks[0].content, /about two hours/);

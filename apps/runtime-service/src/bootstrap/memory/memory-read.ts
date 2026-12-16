@@ -21,6 +21,7 @@ import {
   type MemoryService as GeneratedMemoryService,
 } from '@hi-harness/memory/generation';
 import type { PlannedMemoryStore, SqliteStorageHandle } from '@hi-harness/storage';
+import { centerExcerpt } from './memory-context.js';
 import { createOriginalReads } from './original-context.js';
 import { normalizeMemoryTag, type RecalledMemoryTags } from './recalled-tags.js';
 import type { RuntimeServiceDependencies } from '../../api.js';
@@ -273,15 +274,16 @@ async function resolveEvidenceOriginalChunks(
 
   const chunks: JsonValue[] = [];
   const seen = new Set<string>();
-  let totalChars = 0;
+  let totalBytes = 0;
   for (const item of hits) {
     if (item.source.kind !== 'original') continue;
     const dedupeKey = `${item.memoryId}:${item.sourceSpan.start}`;
     if (seen.has(dedupeKey)) continue;
     seen.add(dedupeKey);
-    const content = item.content.slice(0, 1200);
-    if (chunks.length > 0 && totalChars + content.length > 3600) break;
-    totalChars += content.length;
+    const content = centerExcerpt(item.content, trimmedQuery, 900);
+    const contentBytes = Buffer.byteLength(content, 'utf8');
+    if (chunks.length > 0 && totalBytes + contentBytes > 1800) break;
+    totalBytes += contentBytes;
     chunks.push({
       readPath: `local/${item.memoryId}`,
       sourceId: item.source.id,
@@ -289,7 +291,7 @@ async function resolveEvidenceOriginalChunks(
       ...(item.source.occurredAt ? { occurredAt: item.source.occurredAt } : {}),
       content,
     });
-    if (chunks.length >= 3) break;
+    if (chunks.length >= 2) break;
   }
   return chunks;
 }
@@ -353,7 +355,7 @@ export function withMemoryRead(
         {
           name: 'memory_get',
           description:
-            '读取召回记忆全文或核查原文证据。当召回记忆摘要缺少具体细节、数字、名称、限定条件或疑似冲突/重复时，用短标签数组 ids（如 ["M1","M3"]）及可选 query 批量获取逐字证据与关联原文片段；也可传 path（短标签 "M1"、local/<memoryId> 或 remote/memory/<file>.md）读取全文，from 从1起（可传 memory_search 返回的 fromLine），lines最多120。',
+            '读取召回记忆全文或核查原文证据。仅在相关记忆确实缺少确切答案或两条记忆给出明确互斥数字/事实时，用短标签数组 ids（如 ["M1","M3"]）及聚焦 query 批量获取逐字证据与关联原文片段；也可传 path（短标签 "M1"、local/<memoryId> 或 remote/memory/<file>.md）读取全文，from 从1起（可传 memory_search 返回的 fromLine），lines最多120。',
           inputSchema: z.toJSONSchema(input, { target: 'draft-7', io: 'input' }) as Record<
             string,
             JsonValue
@@ -687,7 +689,6 @@ export function withMemoryRead(
                 id: resolved.tag ?? rawRef,
                 path: resolved.path,
                 revision: doc.revision,
-                text: doc.content.slice(0, 4000),
                 evidence: memoryEvidence(doc, 6),
               });
             } else {
