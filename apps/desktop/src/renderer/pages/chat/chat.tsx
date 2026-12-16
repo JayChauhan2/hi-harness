@@ -1003,6 +1003,13 @@ export function ChatView({
     modelSettingsRevision,
     catalogRevision,
   );
+  // Pre-warm selectable runtime directory metadata in the background once chat loads so opening
+  // the picker never blocks on installation probing (view=selection acquires no runtime connections).
+  const directoryWarmId = !historyKind ? chat?.conversationId : undefined;
+  useEffect(() => {
+    if (!directoryWarmId) return;
+    void directory.loadSelectableProfiles();
+  }, [directoryWarmId, directory.loadSelectableProfiles]);
   const activeCatalog = directory.catalogs.get(profileId);
   const selectableProfiles = useMemo(() => {
     const combined = new Map(

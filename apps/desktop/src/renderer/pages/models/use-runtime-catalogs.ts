@@ -3,6 +3,7 @@ import {
   isInstallableHarnessKind,
   type ChatProfile,
   type HarnessInstallationStatus,
+  type RuntimeModel,
 } from '@hi-harness/contracts';
 import { t } from '../../i18n/locale.js';
 import type { ModelCatalog } from './model-catalog.js';
@@ -10,6 +11,7 @@ import type { client } from '../../host/chat-client.js';
 
 export const UNCONNECTED_OPENCODE_PROFILE_ID = '__opencode_connect__';
 const INSTALLATIONS_STORAGE_PREFIX = 'hh.harnessInstallations:';
+const CATALOG_STORAGE_PREFIX = 'hh.runtimeCatalog:';
 
 export type Catalog = ModelCatalog & { loading: boolean };
 interface Snapshot {
@@ -60,13 +62,40 @@ export function markHarnessInstallationsStale() {
   if (sharedInstallations) sharedInstallations = { ...sharedInstallations, fresh: false };
 }
 
+function catalogStorageKey(identity: string | null, profileId: string) {
+  return CATALOG_STORAGE_PREFIX + (identity ?? '') + ':' + profileId;
+}
+
+function readStoredCatalog(identity: string | null, profileId: string): RuntimeModel[] | undefined {
+  try {
+    if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function')
+      return undefined;
+    const raw = localStorage.getItem(catalogStorageKey(identity, profileId));
+    if (!raw) return undefined;
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as RuntimeModel[]) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function rememberCatalog(identity: string | null, profileId: string, items: RuntimeModel[]) {
+  try {
+    if (typeof localStorage === 'undefined' || typeof localStorage.setItem !== 'function') return;
+    localStorage.setItem(catalogStorageKey(identity, profileId), JSON.stringify(items));
+  } catch {
+    // Ignore storage quota or private-mode restrictions.
+  }
+}
+
 export function clearHarnessInstallationsCache() {
   sharedInstallations = undefined;
   inflightInstallations = undefined;
   try {
     if (typeof localStorage !== 'undefined' && typeof localStorage.removeItem === 'function') {
       for (const key of Object.keys(localStorage)) {
-        if (key.startsWith(INSTALLATIONS_STORAGE_PREFIX)) localStorage.removeItem(key);
+        if (key.startsWith(INSTALLATIONS_STORAGE_PREFIX) || key.startsWith(CATALOG_STORAGE_PREFIX))
+          localStorage.removeItem(key);
       }
     }
   } catch {
@@ -223,7 +252,11 @@ export function createRuntimeCatalogs(api: CatalogApi, identity: string | null =
     if (request) return request;
     const current = snapshot.catalogs.get(profileId);
     if (current && !retry) return Promise.resolve();
-    const previous = current?.items ?? [];
+    const stored =
+      !current && !retry && profileId !== UNCONNECTED_OPENCODE_PROFILE_ID
+        ? readStoredCatalog(identity, profileId)
+        : undefined;
+    const previous = current?.items ?? stored ?? [];
     const epoch = catalogEpoch;
     const loadModels = async () => {
       let targetId = profileId;
@@ -246,6 +279,7 @@ export function createRuntimeCatalogs(api: CatalogApi, identity: string | null =
         }
       }
       const items = await api.models(targetId);
+      rememberCatalog(identity, targetId, items);
       if (epoch !== catalogEpoch) return;
       const catalogs = new Map(snapshot.catalogs);
       if (targetId !== profileId) catalogs.delete(profileId);
@@ -266,7 +300,8 @@ export function createRuntimeCatalogs(api: CatalogApi, identity: string | null =
         if (pending.get(profileId) === result) pending.delete(profileId);
       });
     pending.set(profileId, result);
-    put({ profileId, items: previous, loading: true });
+    // When stale models are cached locally, render them immediately without a spinner while revalidating.
+    put({ profileId, items: previous, loading: !stored });
     return result;
   }
   return {

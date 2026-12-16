@@ -544,16 +544,14 @@ export function createHarnessInstallations(
   }
   const tools = join(directory, 'harnesses', 'tools');
   const root = (kind: ManagedInstallKind) => join(tools, kind + '-' + versions[kind] + '-managed');
-  const darwinShellPathTtlMs = 5 * 60_000;
+  const darwinShellPathTtlMs = 30 * 60_000;
   let darwinShellPathCache: { dirs: string[]; expiresAt: number } | undefined;
   let darwinShellPathPending: Promise<string[]> | undefined;
-  async function darwinLoginPathDirs(home: string, signal?: AbortSignal): Promise<string[]> {
-    if (darwinShellPathCache && Date.now() < darwinShellPathCache.expiresAt)
-      return darwinShellPathCache.dirs;
+  function refreshDarwinLoginPath(home: string): Promise<string[]> {
     if (!darwinShellPathPending) {
       darwinShellPathPending = exec('/bin/zsh', ['-lic', 'printf "%s\\n" "$PATH"'], {
         env: installEnvironment(home),
-        timeout: 5000,
+        timeout: 2500,
         maxBuffer: 16384,
       })
         .then((shell) => {
@@ -563,17 +561,28 @@ export function createHarnessInstallations(
           return dirs;
         })
         .catch(() => {
-          darwinShellPathCache = { dirs: [], expiresAt: Date.now() + 60_000 };
-          return [];
+          darwinShellPathCache = {
+            dirs: darwinShellPathCache?.dirs ?? [],
+            expiresAt: Date.now() + 60_000,
+          };
+          return darwinShellPathCache.dirs;
         })
         .finally(() => {
           darwinShellPathPending = undefined;
         });
     }
-    if (!signal) return darwinShellPathPending;
+    return darwinShellPathPending;
+  }
+  async function darwinLoginPathDirs(home: string, signal?: AbortSignal): Promise<string[]> {
+    if (darwinShellPathCache) {
+      if (Date.now() >= darwinShellPathCache.expiresAt) void refreshDarwinLoginPath(home);
+      return darwinShellPathCache.dirs;
+    }
+    const pending = refreshDarwinLoginPath(home);
+    if (!signal) return pending;
     if (signal.aborted) return [];
     return Promise.race([
-      darwinShellPathPending,
+      pending,
       new Promise<string[]>((resolve) => {
         signal.addEventListener('abort', () => resolve([]), { once: true });
       }),
@@ -680,8 +689,65 @@ export function createHarnessInstallations(
       }
     }
   }
-  // Discovery and the Codex detail request can overlap. Share each live CLI probe.
+  // Discovery and the Codex detail request can overlap. Share each live CLI probe and cache
+  // positive probes keyed by executable/script file revision so repeat status checks stay fast.
   const probes = new Map<string, ReturnType<typeof inspectHarness>>();
+  const verifiedProbeTtlMs = 30 * 60_000;
+  const verifiedProbes = new Map<
+    string,
+    {
+      revision: string | null;
+      value: Awaited<ReturnType<typeof inspectHarness>>;
+      expiresAt: number;
+    }
+  >();
+  function runFreshProbe(
+    kind: InstallKind,
+    entry: Entry,
+    versionOnly: boolean,
+    cacheKey: string,
+    revision: string | null,
+    signal?: AbortSignal,
+  ) {
+    const task =
+      versionOnly &&
+      kind !== 'opencode' &&
+      kind !== 'antigravity' &&
+      kind !== 'gemini' &&
+      kind !== 'dsh' &&
+      kind !== 'claude-code'
+        ? kind === 'codex'
+          ? versionForStatus(entry.command)
+          : probeHarnessVersion(entry)
+        : probe(kind, entry, signal);
+    return task.then((result) => {
+      if (result) {
+        verifiedProbes.set(cacheKey, {
+          revision,
+          value: result,
+          expiresAt: Date.now() + verifiedProbeTtlMs,
+        });
+      }
+      return result;
+    });
+  }
+  async function cachedProbe(
+    kind: InstallKind,
+    entry: Entry,
+    versionOnly: boolean,
+    signal?: AbortSignal,
+  ) {
+    const cacheKey = JSON.stringify([kind, versionOnly, entry.command, entry.args]);
+    const revision = await acpEntryIdentity({ ...entry, version: '' });
+    const cached = verifiedProbes.get(cacheKey);
+    if (cached && cached.revision === revision) {
+      if (Date.now() >= cached.expiresAt) {
+        void runFreshProbe(kind, entry, versionOnly, cacheKey, revision).catch(() => {});
+      }
+      return cached.value;
+    }
+    return runFreshProbe(kind, entry, versionOnly, cacheKey, revision, signal);
+  }
   function probe(kind: InstallKind, entry: Entry, signal?: AbortSignal) {
     if (signal) return inspectHarness(kind, entry, signal);
     const key = JSON.stringify([kind, entry.command, entry.args]);
@@ -737,17 +803,7 @@ export function createHarnessInstallations(
       )
         continue;
       if (signal?.aborted) return;
-      const result =
-        versionOnly &&
-        kind !== 'opencode' &&
-        kind !== 'antigravity' &&
-        kind !== 'gemini' &&
-        kind !== 'dsh' &&
-        kind !== 'claude-code'
-          ? kind === 'codex'
-            ? await versionForStatus(entry.command)
-            : await probeHarnessVersion(entry)
-          : await probe(kind, entry, signal);
+      const result = await cachedProbe(kind, entry, versionOnly, signal);
       if (signal?.aborted) return;
       if (result) {
         if (typeof result !== 'string') {
@@ -773,6 +829,7 @@ export function createHarnessInstallations(
   >();
   async function install(kind: InstallKind) {
     darwinShellPathCache = undefined;
+    verifiedProbes.clear();
     if (!selectedHarnesses().includes(kind)) throw new Error('harness_unavailable');
     if (!isInstallableHarnessKind(kind)) throw new Error('harness_install_unsupported');
     const current = await discover(kind);
@@ -884,11 +941,13 @@ export function createHarnessInstallations(
     async selectCodex(path: string) {
       if (!(await codexCandidates()).some((entry) => entry.command === path))
         throw new Error('harness_unknown_entry');
+      verifiedProbes.clear();
       return saveSelection(path);
     },
     async updateCodex(version: string) {
       validateCodexUpdate(version);
       const path = await selectCodexRelease(directory, version);
+      verifiedProbes.clear();
       return saveSelection(path);
     },
     discover,

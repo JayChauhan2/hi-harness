@@ -279,3 +279,51 @@ test('filterInstalledProfiles and loadSelectableProfiles align with installed ru
   );
   clearHarnessInstallationsCache();
 });
+
+test('catalogs render immediately from localStorage cache without loading spinner while revalidating', async () => {
+  const storage = new Map<string, string>();
+  const previousStorage = globalThis.localStorage;
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: {
+      getItem: (key: string) => storage.get(key) ?? null,
+      setItem: (key: string, value: string) => void storage.set(key, value),
+      removeItem: (key: string) => void storage.delete(key),
+    },
+  });
+  try {
+    const first = createRuntimeCatalogs(
+      {
+        profiles: async () => [],
+        models: async () => [{ id: 'cached-model', name: 'Cached Model', source: 'native' }],
+      },
+      'alice',
+    );
+    await first.ensureCatalog('codex');
+
+    let finishRefresh!: (items: RuntimeModel[]) => void;
+    const second = createRuntimeCatalogs(
+      {
+        profiles: async () => [],
+        models: () =>
+          new Promise<RuntimeModel[]>((resolve) => {
+            finishRefresh = resolve;
+          }),
+      },
+      'alice',
+    );
+    const pending = second.ensureCatalog('codex');
+    // Immediately shows cached models with loading: false before network finishes.
+    assert.equal(second.getSnapshot().catalogs.get('codex')?.loading, false);
+    assert.equal(second.getSnapshot().catalogs.get('codex')?.items[0]?.id, 'cached-model');
+
+    finishRefresh([{ id: 'fresh-model', name: 'Fresh Model', source: 'native' }]);
+    await pending;
+    assert.equal(second.getSnapshot().catalogs.get('codex')?.items[0]?.id, 'fresh-model');
+  } finally {
+    Object.defineProperty(globalThis, 'localStorage', {
+      configurable: true,
+      value: previousStorage,
+    });
+  }
+});

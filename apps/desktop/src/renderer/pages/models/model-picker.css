@@ -89,6 +89,11 @@
   height: 16px;
   object-fit: contain;
 }
+.model-picker-icon[src$='source-codex.png'] {
+  mask: url('../harnesses/codex-mark-mask.svg') center / contain no-repeat;
+  -webkit-mask: url('../harnesses/codex-mark-mask.svg') center / contain no-repeat;
+  transform: scale(1.24);
+}
 .model-picker-trigger.ui-select > :is(svg, .model-picker-icon),
 .model-picker-footer button svg {
   width: 15px;
