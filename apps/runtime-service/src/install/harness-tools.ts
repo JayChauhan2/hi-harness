@@ -13,7 +13,7 @@ import { execFile } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { devNull, homedir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, basename } from 'node:path';
+import { delimiter, dirname, isAbsolute, join } from 'node:path';
 import {
   hashLocalFile,
   localFileRevision,
@@ -544,6 +544,41 @@ export function createHarnessInstallations(
   }
   const tools = join(directory, 'harnesses', 'tools');
   const root = (kind: ManagedInstallKind) => join(tools, kind + '-' + versions[kind] + '-managed');
+  const darwinShellPathTtlMs = 5 * 60_000;
+  let darwinShellPathCache: { dirs: string[]; expiresAt: number } | undefined;
+  let darwinShellPathPending: Promise<string[]> | undefined;
+  async function darwinLoginPathDirs(home: string, signal?: AbortSignal): Promise<string[]> {
+    if (darwinShellPathCache && Date.now() < darwinShellPathCache.expiresAt)
+      return darwinShellPathCache.dirs;
+    if (!darwinShellPathPending) {
+      darwinShellPathPending = exec('/bin/zsh', ['-lic', 'printf "%s\\n" "$PATH"'], {
+        env: installEnvironment(home),
+        timeout: 5000,
+        maxBuffer: 16384,
+      })
+        .then((shell) => {
+          const line = shell.stdout.trim().split('\n').at(-1) ?? '';
+          const dirs = line.split(delimiter).filter(isAbsolute);
+          darwinShellPathCache = { dirs, expiresAt: Date.now() + darwinShellPathTtlMs };
+          return dirs;
+        })
+        .catch(() => {
+          darwinShellPathCache = { dirs: [], expiresAt: Date.now() + 60_000 };
+          return [];
+        })
+        .finally(() => {
+          darwinShellPathPending = undefined;
+        });
+    }
+    if (!signal) return darwinShellPathPending;
+    if (signal.aborted) return [];
+    return Promise.race([
+      darwinShellPathPending,
+      new Promise<string[]>((resolve) => {
+        signal.addEventListener('abort', () => resolve([]), { once: true });
+      }),
+    ]);
+  }
   async function* candidates(kind: InstallKind, signal?: AbortSignal): AsyncGenerator<Entry> {
     if (kind === 'opencode' || kind === 'claude-code') {
       // Prefer the host's unqualified command, even when an earlier directory has only opencode2.
@@ -628,16 +663,11 @@ export function createHarnessInstallations(
       if (command) yield direct(command);
     }
     if (process.platform === 'darwin') {
-      for (const binaryName of binaryNames) {
+      const shellDirs = await darwinLoginPathDirs(home, signal);
+      for (const dir of shellDirs) {
         if (signal?.aborted) return;
-        const shell = await exec('/bin/zsh', ['-lic', 'command -v ' + binaryName], {
-          env: installEnvironment(home),
-          timeout: 5000,
-          maxBuffer: 16384,
-          ...(signal ? { signal } : {}),
-        }).catch(() => undefined);
-        const path = shell?.stdout.trim().split('\n').at(-1);
-        if (path && isAbsolute(path) && basename(path) === binaryName) yield direct(path);
+        if (directories.has(dir)) continue;
+        for (const binaryName of binaryNames) yield* executableEntries(dir, binaryName);
       }
       for (const apps of ['/Applications', join(home, 'Applications')]) {
         if (kind === 'dsh')
@@ -742,6 +772,7 @@ export function createHarnessInstallations(
     Promise<NonNullable<Awaited<ReturnType<typeof discover>>>>
   >();
   async function install(kind: InstallKind) {
+    darwinShellPathCache = undefined;
     if (!selectedHarnesses().includes(kind)) throw new Error('harness_unavailable');
     if (!isInstallableHarnessKind(kind)) throw new Error('harness_install_unsupported');
     const current = await discover(kind);
