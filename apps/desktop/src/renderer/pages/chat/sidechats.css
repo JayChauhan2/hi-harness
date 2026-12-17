@@ -1364,3 +1364,41 @@
   min-height: 28px;
   padding-block: 4px;
 }
+
+/* T3-style hover action slot (Check settle + More menu) with zero overlap */
+.sidechat-row-actions-group {
+  position: absolute;
+  right: 6px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 120ms ease;
+}
+.sidechat-row:is(:hover, :focus-within) > .sidechat-row-actions-group {
+  opacity: 1;
+  pointer-events: auto;
+}
+.sidechat-row.sidechat-t3-card:has(> .sidechat-row-actions-group):is(:hover, :focus-within)
+  .sidechat-t3-status {
+  opacity: 0;
+}
+.sidechat-row-actions-group > .icon-button {
+  position: static;
+  transform: none;
+  opacity: 1;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  color: var(--muted);
+}
+.sidechat-row-actions-group > .icon-button:hover:not(:disabled) {
+  background: var(--list-row-hover);
+  color: var(--ink);
+}
+.sidechat-row-actions-group > .sidechat-row-settle:hover:not(:disabled) {
+  color: var(--hh-success-ink, #059669);
+}

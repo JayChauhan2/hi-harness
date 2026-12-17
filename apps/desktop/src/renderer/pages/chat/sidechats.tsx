@@ -186,7 +186,7 @@ export function Sidechats({
     if (selectedId) markSeen(selectedId);
   }, [selectedId]);
 
-  const [settledOverrides] = useState<Record<string, boolean>>(() => {
+  const [settledOverrides, setSettledOverrides] = useState<Record<string, boolean>>(() => {
     try {
       return JSON.parse(window.localStorage?.getItem('hh.sidechat.settled') ?? '{}') ?? {};
     } catch (error) {
@@ -194,6 +194,39 @@ export function Sidechats({
       return {};
     }
   });
+  const [settleToast, setSettleToast] = useState<{
+    id: string;
+    prev: boolean | undefined;
+    title: string;
+  }>();
+
+  function saveSettledOverrides(next: Record<string, boolean>) {
+    setSettledOverrides(next);
+    try {
+      window.localStorage?.setItem('hh.sidechat.settled', JSON.stringify(next));
+    } catch (error) {
+      console.warn('Could not save settled side chats', error);
+    }
+  }
+
+  function settleSession(session: SidechatSummary) {
+    const prev = settledOverrides[session.conversationId];
+    saveSettledOverrides({ ...settledOverrides, [session.conversationId]: true });
+    setSettleToast({
+      id: session.conversationId,
+      prev,
+      title: sidechatDisplayTitle(session.title).slice(0, 18),
+    });
+  }
+
+  function undoSettle() {
+    if (!settleToast) return;
+    const next = { ...settledOverrides };
+    if (settleToast.prev === undefined) delete next[settleToast.id];
+    else next[settleToast.id] = settleToast.prev;
+    saveSettledOverrides(next);
+    setSettleToast(undefined);
+  }
 
   function isSessionSettled(session: SidechatSummary): boolean {
     if (
@@ -946,19 +979,35 @@ export function Sidechats({
             )}
           </button>
           {!session.external && (
-            <button
-              type="button"
-              className="icon-button sidechat-row-actions"
-              aria-label={t('desktop.sidechats.manageSession', {
-                title: sidechatDisplayTitle(session.title),
-              })}
-              disabled={!canDrag}
-              onClick={(event) =>
-                setEdit({ kind: 'session', session, anchor: event.currentTarget })
-              }
-            >
-              <Icon name="more" />
-            </button>
+            <div className="sidechat-row-actions-group">
+              {!settled &&
+                !session.archived &&
+                session.status !== 'running' &&
+                session.status !== 'attention' && (
+                  <button
+                    type="button"
+                    className="icon-button sidechat-row-settle"
+                    aria-label={t('desktop.sidechats.settle')}
+                    data-ui-tooltip={t('desktop.sidechats.settle')}
+                    onClick={() => settleSession(session)}
+                  >
+                    <Icon name="check" />
+                  </button>
+                )}
+              <button
+                type="button"
+                className="icon-button sidechat-row-actions"
+                aria-label={t('desktop.sidechats.manageSession', {
+                  title: sidechatDisplayTitle(session.title),
+                })}
+                disabled={!canDrag}
+                onClick={(event) =>
+                  setEdit({ kind: 'session', session, anchor: event.currentTarget })
+                }
+              >
+                <Icon name="more" />
+              </button>
+            </div>
           )}
         </div>
       );
@@ -1162,6 +1211,18 @@ export function Sidechats({
                 {section('settled', settledItems, settledOpen, setSettledOpen)}
                 {section('externalCli', externalItems, externalOpen, setExternalOpen)}
               </div>
+            )}
+            {settleToast && (
+              <FeedbackToast
+                event={settleToast}
+                onDismiss={() => setSettleToast(undefined)}
+                action={{
+                  children: t('desktop.sidechats.undo'),
+                  onPress: undoSettle,
+                }}
+              >
+                {t('desktop.sidechats.settledToast', { title: settleToast.title })}
+              </FeedbackToast>
             )}
             {showListEmptyState && (
               <UiEmptyState
