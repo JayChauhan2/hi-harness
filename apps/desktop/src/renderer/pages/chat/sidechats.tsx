@@ -167,7 +167,7 @@ export function Sidechats({
   const [showArchived, setShowArchived] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(true);
   const [settledOpen, setSettledOpen] = useState(true);
-  const [settledLimit, setSettledLimit] = useState(3);
+  const [settledLimit, setSettledLimit] = useState(15);
   const [externalOpen, setExternalOpen] = useState(false);
   const [inbox, setInbox] = useState(new Map<string, InboxEntry>());
   const selected = useRef(selectedId);
@@ -982,9 +982,9 @@ export function Sidechats({
           <button
             type="button"
             className="sidechat-t3-worked-more"
-            onClick={() => setSettledLimit((current) => current + 5)}
+            onClick={() => setSettledLimit((current) => current + 15)}
           >
-            +{Math.min(5, remaining)} / {remaining}
+            +{Math.min(15, remaining)} / {remaining}
           </button>
         )}
       </>
@@ -997,7 +997,7 @@ export function Sidechats({
           aria-expanded={expanded}
           disabled={Boolean(needle)}
           onClick={() => {
-            if (kind === 'settled' && open) setSettledLimit(3);
+            if (kind === 'settled' && open) setSettledLimit(15);
             setOpen(!open);
           }}
         >
@@ -1154,7 +1154,10 @@ export function Sidechats({
           <>
             {rows(activeItems)}
             {!showArchived && (
-              <div className="sidechat-t3-footer-shelves">
+              <div
+                className="sidechat-t3-footer-shelves"
+                data-has-active={activeItems.length > 0 || workingItems.length > 0 || undefined}
+              >
                 {section('working', workingItems, workingOpen, setWorkingOpen)}
                 {section('settled', settledItems, settledOpen, setSettledOpen)}
                 {section('externalCli', externalItems, externalOpen, setExternalOpen)}

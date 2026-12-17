@@ -1350,7 +1350,17 @@
 }
 
 .sidechat-t3-settled-list {
-  max-height: min(30vh, 220px);
+  max-height: min(58vh, 460px);
   overflow-y: auto;
   overscroll-behavior: contain;
+}
+.sidechat-t3-footer-shelves[data-has-active] .sidechat-t3-settled-list {
+  max-height: min(32vh, 220px);
+}
+.sidechat-row.sidechat-t3-card.is-settled {
+  margin-block-end: 1px;
+}
+.sidechat-row.sidechat-t3-card.is-settled > .sidechat-open {
+  min-height: 28px;
+  padding-block: 4px;
 }
