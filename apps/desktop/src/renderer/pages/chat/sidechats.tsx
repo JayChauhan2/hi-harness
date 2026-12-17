@@ -200,13 +200,13 @@ export function Sidechats({
       session.archived ||
       session.external ||
       session.status === 'running' ||
-      session.status === 'attention' ||
-      inbox.get(session.conversationId)?.inboxReturnAt !== undefined
+      session.status === 'attention'
     )
       return false;
     const override = settledOverrides[session.conversationId];
     if (override !== undefined) return override;
     if (session.autoSettled) return true;
+    if (inbox.get(session.conversationId)?.inboxReturnAt !== undefined) return false;
     const ageMs = Date.now() - Date.parse(session.updatedAt ?? session.createdAt);
     return Number.isFinite(ageMs) && ageMs > 7 * 24 * 3600_000;
   }
