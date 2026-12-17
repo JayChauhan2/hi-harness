@@ -25,6 +25,7 @@ import { DeveloperTools } from '../pages/diagnostics/developer-tools.js';
 import { useLaunchContent } from './launch-content.js';
 import { Sidechats } from '../pages/chat/sidechats.js';
 import { NewSidechatPage } from '../pages/chat/new-sidechat-page.js';
+import { ConversationSearchPalette } from '../pages/chat/conversation-search-palette.js';
 import { UiTooltip } from '../ui/ui-tooltip.js';
 import {
   SettingsDialog,
@@ -1392,6 +1393,17 @@ function PersonalAgentApp({
   const [itemsOpened, setItemsOpened] = useState(page === 'todo');
   const currentChatTarget = useRef(chatTarget);
   currentChatTarget.current = chatTarget;
+  const [searchPaletteOpen, setSearchPaletteOpen] = useState(false);
+  useEffect(() => {
+    const onShortcut = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.shiftKey && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        setSearchPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener('keydown', onShortcut);
+    return () => window.removeEventListener('keydown', onShortcut);
+  }, []);
   const [sessionQuery, setSessionQuery] = useState('');
   const scopeKey = dataScopeKey(scope);
   useEffect(() => {
@@ -2030,6 +2042,35 @@ function PersonalAgentApp({
           initialChat={chatTarget.snapshot}
         />
       )}
+      <ConversationSearchPalette
+        open={searchPaletteOpen}
+        onClose={() => setSearchPaletteOpen(false)}
+        client={client}
+        agentName={agentName}
+        mainPreview={mainChatPreview}
+        goals={navigationGoals}
+        onOpenMain={() => {
+          setChatTarget({ kind: 'main' });
+          show('chat');
+        }}
+        onOpenGoal={(goal) => {
+          setChatTarget({ kind: 'goal', goalId: goal.goalId, title: goal.title });
+          show('chat');
+        }}
+        onOpenSidechat={async (conversationId) => {
+          try {
+            const snapshot = await client.get(conversationId);
+            setChatTarget({ kind: 'history', snapshot });
+            show('chat');
+          } catch {
+            // ignore open failure
+          }
+        }}
+        onNewSidechat={(sources) => {
+          setChatTarget({ kind: 'new-sidechat', projectId: null, sources });
+          show('chat');
+        }}
+      />
       {page === 'chat' && chatTarget.kind === 'new-sidechat' && (
         <NewSidechatPage
           client={client}
@@ -2347,6 +2388,7 @@ function PersonalAgentApp({
               visible={showChatSessions}
               query={sessionQuery}
               onQueryChange={setSessionQuery}
+              onOpenSearch={() => setSearchPaletteOpen(true)}
               onConfigureRuntime={() => navigate('runtime')}
               selectedId={
                 chatTarget.kind === 'history' ? chatTarget.snapshot.conversationId : undefined

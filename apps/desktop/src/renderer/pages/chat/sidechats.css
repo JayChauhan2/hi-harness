@@ -1402,3 +1402,50 @@
 .sidechat-row-actions-group > .sidechat-row-settle:hover:not(:disabled) {
   color: var(--hh-success-ink, #059669);
 }
+
+.session-search-trigger {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  height: 36px;
+  margin: 0 0 12px;
+  padding: 0 10px 0 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--hh-control-radius, 12px);
+  background: var(--surface);
+  color: var(--muted);
+  font-size: var(--session-list-font-size);
+  text-align: left;
+  cursor: pointer;
+}
+.session-search-trigger:hover {
+  border-color: color-mix(in srgb, var(--ink) 18%, var(--line));
+  color: var(--ink);
+}
+.session-search-trigger > svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+}
+.session-search-trigger-placeholder {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.session-search-trigger-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 20px;
+  padding: 0 5px;
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  background: var(--overlay);
+  color: var(--muted);
+  font-family: inherit;
+  font-size: 11px;
+  font-weight: 500;
+}

@@ -122,6 +122,7 @@ export function Sidechats({
   visible,
   query,
   onQueryChange,
+  onOpenSearch,
   selectedId,
   onOpen,
   onNewSidechat,
@@ -133,6 +134,7 @@ export function Sidechats({
   visible: boolean;
   query: string;
   onQueryChange(value: string): void;
+  onOpenSearch?(): void;
   selectedId?: string | undefined;
   onOpen(chat: ChatSnapshot): void;
   onNewSidechat?(draft: {
@@ -1069,13 +1071,28 @@ export function Sidechats({
 
   return (
     <>
-      <UiSearchField
-        className="session-search"
-        ariaLabel={t('desktop.sidechats.search')}
-        placeholder={t('desktop.sidechats.search')}
-        value={query}
-        onChange={onQueryChange}
-      />
+      {onOpenSearch ? (
+        <button
+          type="button"
+          className="session-search-trigger"
+          aria-label={t('desktop.sidechats.search')}
+          onClick={onOpenSearch}
+        >
+          <Icon name="search" />
+          <span className="session-search-trigger-placeholder">
+            {t('desktop.sidechats.search')}
+          </span>
+          <kbd className="session-search-trigger-kbd">⌘K</kbd>
+        </button>
+      ) : (
+        <UiSearchField
+          className="session-search"
+          ariaLabel={t('desktop.sidechats.search')}
+          placeholder={t('desktop.sidechats.search')}
+          value={query}
+          onChange={onQueryChange}
+        />
+      )}
       {children}
       <section className="sidechat-list" aria-label={t('settings.App.sideChats')}>
         <div
