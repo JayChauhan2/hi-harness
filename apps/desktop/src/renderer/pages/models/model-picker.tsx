@@ -6,7 +6,7 @@ import { Icon } from '../../ui/components.js';
 import { LoadingSpinner } from '../../ui/loading.js';
 import { UiSearchField } from '../../ui/ui-search-field.js';
 import { UiEmptyState } from '../../ui/ui-empty-state.js';
-import { t } from '../../i18n/locale.js';
+import { t, useDesktopLanguage } from '../../i18n/locale.js';
 import {
   groupAntigravityModels,
   modelBaseKey,
@@ -110,6 +110,7 @@ export function ModelPicker(props: PickerProps) {
     loadProfiles,
     busy,
   } = props;
+  const language = useDesktopLanguage();
   const [open, setOpen] = useState(false);
   const [tab, setTab] = useState<string | null>(profileId);
   const [query, setQuery] = useState('');
@@ -238,8 +239,25 @@ export function ModelPicker(props: PickerProps) {
       resolvedTab,
       expanded,
       query,
+      language,
     ],
   );
+  const selectedKey = selected ? modelBaseKey(selected) : '';
+  const previousSelected = useRef({ profileId, selectedKey });
+  useEffect(() => {
+    const prev = previousSelected.current;
+    previousSelected.current = { profileId, selectedKey };
+    if (prev.profileId === profileId && prev.selectedKey === selectedKey) return;
+    if (!preview.key) return;
+    const previewed = sections
+      .flatMap((section) => section.items)
+      .find((row) => row.key === preview.key);
+    if (
+      previewed &&
+      (previewed.profileId !== profileId || modelBaseKey(previewed.model) !== selectedKey)
+    )
+      preview.show();
+  }, [profileId, selectedKey, sections, preview]);
   const searching = Boolean(query.trim());
   const items = sections.flatMap((section) => section.items);
   const target =

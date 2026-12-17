@@ -501,7 +501,13 @@ export function createHarnessInstallations(
   directory: string,
   resources: string,
   login: RuntimeLaunchInput['codexLogin'] = {},
+  options: {
+    now?: () => number;
+    probeCacheTtlMs?: number;
+    darwinLoginPathDirs?: () => Promise<string[]>;
+  } = {},
 ) {
+  const now = options.now ?? Date.now;
   const selectionFile = join(directory, 'harnesses', 'codex-entry.json');
   async function selection() {
     let stored = await readLocalConfigText(selectionFile, { optional: true });
@@ -549,21 +555,31 @@ export function createHarnessInstallations(
   let darwinShellPathPending: Promise<string[]> | undefined;
   function refreshDarwinLoginPath(home: string): Promise<string[]> {
     if (!darwinShellPathPending) {
-      darwinShellPathPending = exec('/bin/zsh', ['-lic', 'printf "%s\\n" "$PATH"'], {
-        env: installEnvironment(home),
-        timeout: 2500,
-        maxBuffer: 16384,
-      })
-        .then((shell) => {
-          const line = shell.stdout.trim().split('\n').at(-1) ?? '';
-          const dirs = line.split(delimiter).filter(isAbsolute);
-          darwinShellPathCache = { dirs, expiresAt: Date.now() + darwinShellPathTtlMs };
-          return dirs;
+      const shellEnv = { ...installEnvironment(home) };
+      delete shellEnv.TMPDIR;
+      delete shellEnv.TEMP;
+      delete shellEnv.TMP;
+      const readDirs = options.darwinLoginPathDirs
+        ? options.darwinLoginPathDirs()
+        : exec('/bin/zsh', ['-lic', 'printf "%s\\n" "$PATH"'], {
+            cwd: home,
+            env: shellEnv,
+            timeout: 2500,
+            maxBuffer: 16384,
+          }).then((shell) => {
+            const line = shell.stdout.trim().split('\n').at(-1) ?? '';
+            return line.split(delimiter).filter(isAbsolute);
+          });
+      darwinShellPathPending = readDirs
+        .then((dirs) => {
+          const valid = dirs.filter(isAbsolute);
+          darwinShellPathCache = { dirs: valid, expiresAt: now() + darwinShellPathTtlMs };
+          return valid;
         })
         .catch(() => {
           darwinShellPathCache = {
             dirs: darwinShellPathCache?.dirs ?? [],
-            expiresAt: Date.now() + 60_000,
+            expiresAt: now() + 60_000,
           };
           return darwinShellPathCache.dirs;
         })
@@ -575,7 +591,7 @@ export function createHarnessInstallations(
   }
   async function darwinLoginPathDirs(home: string, signal?: AbortSignal): Promise<string[]> {
     if (darwinShellPathCache) {
-      if (Date.now() >= darwinShellPathCache.expiresAt) void refreshDarwinLoginPath(home);
+      if (now() >= darwinShellPathCache.expiresAt) void refreshDarwinLoginPath(home);
       return darwinShellPathCache.dirs;
     }
     const pending = refreshDarwinLoginPath(home);
@@ -673,10 +689,12 @@ export function createHarnessInstallations(
     }
     if (process.platform === 'darwin') {
       const shellDirs = await darwinLoginPathDirs(home, signal);
-      for (const dir of shellDirs) {
-        if (signal?.aborted) return;
-        if (directories.has(dir)) continue;
-        for (const binaryName of binaryNames) yield* executableEntries(dir, binaryName);
+      for (const binaryName of binaryNames) {
+        for (const dir of shellDirs) {
+          if (signal?.aborted) return;
+          if (directories.has(dir)) continue;
+          yield* executableEntries(dir, binaryName);
+        }
       }
       for (const apps of ['/Applications', join(home, 'Applications')]) {
         if (kind === 'dsh')
@@ -692,7 +710,8 @@ export function createHarnessInstallations(
   // Discovery and the Codex detail request can overlap. Share each live CLI probe and cache
   // positive probes keyed by executable/script file revision so repeat status checks stay fast.
   const probes = new Map<string, ReturnType<typeof inspectHarness>>();
-  const verifiedProbeTtlMs = 30 * 60_000;
+  const verifiedProbeTtlMs = options.probeCacheTtlMs ?? 30 * 60_000;
+  let probeGeneration = 0;
   const verifiedProbes = new Map<
     string,
     {
@@ -701,6 +720,12 @@ export function createHarnessInstallations(
       expiresAt: number;
     }
   >();
+  const refreshingProbes = new Map<string, Promise<unknown>>();
+  function clearProbeCache() {
+    probeGeneration += 1;
+    verifiedProbes.clear();
+    refreshingProbes.clear();
+  }
   function runFreshProbe(
     kind: InstallKind,
     entry: Entry,
@@ -709,6 +734,7 @@ export function createHarnessInstallations(
     revision: string | null,
     signal?: AbortSignal,
   ) {
+    const generation = probeGeneration;
     const task =
       versionOnly &&
       kind !== 'opencode' &&
@@ -720,16 +746,31 @@ export function createHarnessInstallations(
           ? versionForStatus(entry.command)
           : probeHarnessVersion(entry)
         : probe(kind, entry, signal);
-    return task.then((result) => {
-      if (result) {
-        verifiedProbes.set(cacheKey, {
-          revision,
-          value: result,
-          expiresAt: Date.now() + verifiedProbeTtlMs,
-        });
-      }
-      return result;
-    });
+    return task.then(
+      (result) => {
+        if (generation !== probeGeneration) return result;
+        if (result) {
+          verifiedProbes.set(cacheKey, {
+            revision,
+            value: result,
+            expiresAt: now() + verifiedProbeTtlMs,
+          });
+        } else if (!signal?.aborted && verifiedProbes.get(cacheKey)?.revision === revision) {
+          verifiedProbes.delete(cacheKey);
+        }
+        return result;
+      },
+      (error) => {
+        if (
+          generation === probeGeneration &&
+          !signal?.aborted &&
+          verifiedProbes.get(cacheKey)?.revision === revision
+        ) {
+          verifiedProbes.delete(cacheKey);
+        }
+        throw error;
+      },
+    );
   }
   async function cachedProbe(
     kind: InstallKind,
@@ -741,8 +782,13 @@ export function createHarnessInstallations(
     const revision = await acpEntryIdentity({ ...entry, version: '' });
     const cached = verifiedProbes.get(cacheKey);
     if (cached && cached.revision === revision) {
-      if (Date.now() >= cached.expiresAt) {
-        void runFreshProbe(kind, entry, versionOnly, cacheKey, revision).catch(() => {});
+      if (now() >= cached.expiresAt && !refreshingProbes.has(cacheKey)) {
+        const refresh = runFreshProbe(kind, entry, versionOnly, cacheKey, revision)
+          .catch(() => undefined)
+          .finally(() => {
+            if (refreshingProbes.get(cacheKey) === refresh) refreshingProbes.delete(cacheKey);
+          });
+        refreshingProbes.set(cacheKey, refresh);
       }
       return cached.value;
     }
@@ -829,7 +875,7 @@ export function createHarnessInstallations(
   >();
   async function install(kind: InstallKind) {
     darwinShellPathCache = undefined;
-    verifiedProbes.clear();
+    clearProbeCache();
     if (!selectedHarnesses().includes(kind)) throw new Error('harness_unavailable');
     if (!isInstallableHarnessKind(kind)) throw new Error('harness_install_unsupported');
     const current = await discover(kind);
@@ -941,13 +987,13 @@ export function createHarnessInstallations(
     async selectCodex(path: string) {
       if (!(await codexCandidates()).some((entry) => entry.command === path))
         throw new Error('harness_unknown_entry');
-      verifiedProbes.clear();
+      clearProbeCache();
       return saveSelection(path);
     },
     async updateCodex(version: string) {
       validateCodexUpdate(version);
       const path = await selectCodexRelease(directory, version);
-      verifiedProbes.clear();
+      clearProbeCache();
       return saveSelection(path);
     },
     discover,

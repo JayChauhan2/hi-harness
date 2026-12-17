@@ -1277,6 +1277,8 @@ export function ChatView({
     waitingForStartupChat,
     hidden,
     modelSettingsContainer,
+    modelSettingsRevision,
+    catalogRevision,
     directory.ensureCatalog,
   ]);
   useEffect(() => {
