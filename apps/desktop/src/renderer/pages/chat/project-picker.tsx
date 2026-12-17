@@ -88,6 +88,9 @@ export function ProjectSwitcherPopover({
   onManageFolder,
   manage,
   onCreatedProject,
+  archivedCount = 0,
+  showArchived = false,
+  onToggleArchived,
 }: {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -98,6 +101,9 @@ export function ProjectSwitcherPopover({
   onManageFolder(folder: SidechatFolder, anchor: HTMLButtonElement): void;
   manage(command: SidechatCommand): Promise<void>;
   onCreatedProject(id: string): void;
+  archivedCount?: number;
+  showArchived?: boolean;
+  onToggleArchived?(): void;
 }) {
   const chinese = useDesktopLanguage() === 'zh-CN';
   const [view, setView] = useState<'list' | 'sources' | 'create'>('list');
@@ -378,6 +384,35 @@ export function ProjectSwitcherPopover({
                     </div>
                   );
                 })}
+                {onToggleArchived && (showArchived || archivedCount > 0) && (
+                  <>
+                    <div className="project-switcher-divider" />
+                    <button
+                      type="button"
+                      className={`project-switcher-item${showArchived ? ' is-selected' : ''}`}
+                      onClick={() => {
+                        onToggleArchived();
+                        onOpenChange(false);
+                      }}
+                    >
+                      <span className="project-switcher-icon-wrap">
+                        <span className="project-switcher-icon">
+                          <Icon name="history" />
+                        </span>
+                      </span>
+                      <span className="project-switcher-label">
+                        {t(
+                          showArchived
+                            ? 'desktop.sidechats.showActive'
+                            : 'desktop.sidechats.showArchived',
+                        )}
+                      </span>
+                      {!showArchived && archivedCount > 0 && (
+                        <span className="sidechat-t3-count">{archivedCount}</span>
+                      )}
+                    </button>
+                  </>
+                )}
               </div>
             </>
           )}

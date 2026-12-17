@@ -167,7 +167,7 @@ export function Sidechats({
   const [showArchived, setShowArchived] = useState(false);
   const [workingOpen, setWorkingOpen] = useState(true);
   const [settledOpen, setSettledOpen] = useState(true);
-  const [settledShowAll, setSettledShowAll] = useState(false);
+  const [settledLimit, setSettledLimit] = useState(3);
   const [externalOpen, setExternalOpen] = useState(false);
   const [inbox, setInbox] = useState(new Map<string, InboxEntry>());
   const selected = useRef(selectedId);
@@ -972,9 +972,23 @@ export function Sidechats({
   ) {
     if (!items.length) return null;
     const expanded = Boolean(needle) || open;
-    const limit = kind === 'settled' && !needle && !settledShowAll ? 5 : items.length;
+    const limit = kind === 'settled' && !needle ? settledLimit : items.length;
     const visible = expanded ? items.slice(0, limit) : [];
     const remaining = items.length - visible.length;
+    const content = (
+      <>
+        {rows(visible)}
+        {remaining > 0 && (
+          <button
+            type="button"
+            className="sidechat-t3-worked-more"
+            onClick={() => setSettledLimit((current) => current + 5)}
+          >
+            +{Math.min(5, remaining)} / {remaining}
+          </button>
+        )}
+      </>
+    );
     return (
       <div className="sidechat-t3-section">
         <button
@@ -982,7 +996,10 @@ export function Sidechats({
           className="sidechat-t3-section-toggle"
           aria-expanded={expanded}
           disabled={Boolean(needle)}
-          onClick={() => setOpen(!open)}
+          onClick={() => {
+            if (kind === 'settled' && open) setSettledLimit(3);
+            setOpen(!open);
+          }}
         >
           {kind === 'working' && (
             <span className="sidechat-status-dot is-running" aria-hidden="true" />
@@ -991,16 +1008,12 @@ export function Sidechats({
           <span className="sidechat-t3-count">{items.length}</span>
           <Icon name="chevron" />
         </button>
-        {expanded && rows(visible)}
-        {expanded && remaining > 0 && (
-          <button
-            type="button"
-            className="sidechat-t3-worked-more"
-            onClick={() => setSettledShowAll(true)}
-          >
-            +{remaining}
-          </button>
-        )}
+        {expanded &&
+          (kind === 'settled' ? (
+            <div className="sidechat-t3-settled-list">{content}</div>
+          ) : (
+            content
+          ))}
       </div>
     );
   }
@@ -1023,7 +1036,15 @@ export function Sidechats({
           onDragLeave={dragLeave}
           onDrop={(event) => void drop(event, null)}
         >
-          {selectedProject ? (
+          {showArchived ? (
+            <button
+              type="button"
+              className="project-active-pill"
+              onClick={() => setShowArchived(false)}
+            >
+              <span className="project-active-pill-name">{t('desktop.sidechats.showActive')}</span>
+            </button>
+          ) : selectedProject ? (
             <button
               type="button"
               className="project-active-pill"
@@ -1062,10 +1083,19 @@ export function Sidechats({
               disabled={!workspace}
               projects={projectItems}
               selectedProjectId={selectedProjectId}
-              onSelectProject={setSelectedProjectId}
+              onSelectProject={(id) => {
+                setShowArchived(false);
+                setSelectedProjectId(id);
+              }}
               onManageFolder={(folder, anchor) => setEdit({ kind: 'folder', folder, anchor })}
               manage={manage}
-              onCreatedProject={(id) => setSelectedProjectId(id)}
+              onCreatedProject={(id) => {
+                setShowArchived(false);
+                setSelectedProjectId(id);
+              }}
+              archivedCount={workspace?.sessions.filter((s) => s.archived).length ?? 0}
+              showArchived={showArchived}
+              onToggleArchived={() => setShowArchived((value) => !value)}
             />
             <SidechatCreateMenu
               disabled={createDisabled}
@@ -1164,16 +1194,6 @@ export function Sidechats({
             )}
             {showRuntimePlaceholder && !listEmpty && (
               <SidechatRuntimePlaceholder onConfigure={onConfigureRuntime} />
-            )}
-            {(showArchived || workspace.sessions.some((session) => session.archived)) && (
-              <button
-                className="sidechat-archive-toggle"
-                onClick={() => setShowArchived(!showArchived)}
-              >
-                {t(
-                  showArchived ? 'desktop.sidechats.showActive' : 'desktop.sidechats.showArchived',
-                )}
-              </button>
             )}
           </>
         )}

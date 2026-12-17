@@ -1348,3 +1348,9 @@
   font-size: var(--hh-font-size-sm);
   color: var(--danger, #dc2626);
 }
+
+.sidechat-t3-settled-list {
+  max-height: min(30vh, 220px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
