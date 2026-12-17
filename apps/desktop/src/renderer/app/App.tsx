@@ -24,6 +24,7 @@ import { onboardingKey, readOnboarding } from '../pages/onboarding/onboarding-st
 import { DeveloperTools } from '../pages/diagnostics/developer-tools.js';
 import { useLaunchContent } from './launch-content.js';
 import { Sidechats } from '../pages/chat/sidechats.js';
+import { NewSidechatPage } from '../pages/chat/new-sidechat-page.js';
 import { UiTooltip } from '../ui/ui-tooltip.js';
 import {
   SettingsDialog,
@@ -142,6 +143,12 @@ type ChatTarget =
   | {
       kind: 'history';
       snapshot: ChatSnapshot;
+    }
+  | {
+      kind: 'new-sidechat';
+      projectId: string | null;
+      projectName?: string | undefined;
+      sources: import('@hi-harness/contracts').SidechatWorkspace['sources'];
     };
 const pageFromHash = (): Page => {
   const value = normalizeAppPage(location.hash.slice(1));
@@ -1366,6 +1373,16 @@ function PersonalAgentApp({
   }, []);
   const [mainChatOpened, setMainChatOpened] = useState(page === 'chat');
   const [chatTarget, setChatTarget] = useState<ChatTarget>({ kind: 'main' });
+  useEffect(() => {
+    const onOpenSidechat = (event: Event) => {
+      const snapshot = (event as CustomEvent<ChatSnapshot>).detail;
+      if (!snapshot) return;
+      setChatTarget({ kind: 'history', snapshot });
+      setPage('chat');
+    };
+    window.addEventListener('hh-open-sidechat', onOpenSidechat);
+    return () => window.removeEventListener('hh-open-sidechat', onOpenSidechat);
+  }, []);
   const configuringGoalModel = page === 'chat' && chatTarget.kind === 'goal';
   const mainChatRequired =
     mainChatOpened ||
@@ -1431,13 +1448,21 @@ function PersonalAgentApp({
   const selectedGoal = navigationGoals.find((g) => g.goalId === selectedId);
   const endingGoal = navigationGoals.find((g) => g.goalId === endingGoalId);
   const chatGoal = navigationGoals.find((g) => g.goalId === chatGoalId);
-  const screen = settingsPage ?? (page === 'chat' ? chatPages[chatTarget.kind] : page);
+  const screen =
+    settingsPage ??
+    (page === 'chat'
+      ? chatPages[chatTarget.kind === 'new-sidechat' ? 'history' : chatTarget.kind]
+      : page);
   useScreenView(
     screen.includes(':') ? 'settings_plugin' : screen,
     !settingsPage && page === 'chat' && chatTarget.kind !== 'main'
       ? screen +
           ':' +
-          (chatTarget.kind === 'goal' ? chatTarget.goalId : chatTarget.snapshot.conversationId)
+          (chatTarget.kind === 'goal'
+            ? chatTarget.goalId
+            : chatTarget.kind === 'new-sidechat'
+              ? 'new'
+              : chatTarget.snapshot.conversationId)
       : screen,
   );
   useEffect(() => {
@@ -2005,6 +2030,30 @@ function PersonalAgentApp({
           initialChat={chatTarget.snapshot}
         />
       )}
+      {page === 'chat' && chatTarget.kind === 'new-sidechat' && (
+        <NewSidechatPage
+          client={client}
+          scopeKey={scopeKey}
+          agentName={agentName}
+          projectId={chatTarget.projectId}
+          projectName={chatTarget.projectName}
+          sources={chatTarget.sources}
+          harnessRevision={harnessRevision}
+          modelSettingsRevision={modelSettingsRevision}
+          onCreated={(snapshot) => {
+            setChatTarget({ kind: 'history', snapshot });
+            show('chat');
+          }}
+          onClearProject={() =>
+            setChatTarget((current) =>
+              current.kind === 'new-sidechat'
+                ? { ...current, projectId: null, projectName: undefined }
+                : current,
+            )
+          }
+          onOpenSettings={(settings) => navigate(settings)}
+        />
+      )}
       {page === 'updates' && (
         <section className="page card-tab updates-page" aria-labelledby="updates-title">
           <div className="card-tab-surface">
@@ -2304,6 +2353,10 @@ function PersonalAgentApp({
               }
               onOpen={(snapshot) => {
                 setChatTarget({ kind: 'history', snapshot });
+                show('chat');
+              }}
+              onNewSidechat={(draft) => {
+                setChatTarget({ kind: 'new-sidechat', ...draft });
                 show('chat');
               }}
               onArchived={(id) => {
