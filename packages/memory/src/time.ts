@@ -121,7 +121,14 @@ function rangeEnd(start: string, from: MemoryDateRange, end: string, anchor?: st
   if (from.precision === 'day' && /\d{1,2}[日号]$/.test(start)) {
     const date = SHORT_DAY.exec(end);
     if (date?.[0] === end) return resolveTimeLiteral(`${from.from.slice(0, 7)}-${date[1]}`);
-    if (/^\d{1,2}月\d{1,2}[日号]$/.test(end)) return resolveTimeLiteral(end, from.from);
+    if (/^\d{1,2}月\d{1,2}[日号]$/.test(end)) {
+      const inherited = resolveTimeLiteral(end, from.from);
+      if (inherited && inherited.from >= from.from) return inherited;
+      // Keep the original anchor's resolution for a forward span across New Year.
+      const anchored = resolveTimeLiteral(end, anchor);
+      if (anchored && anchored.from >= from.from) return anchored;
+      return inherited;
+    }
   }
   return resolveTimeLiteral(end, anchor);
 }
