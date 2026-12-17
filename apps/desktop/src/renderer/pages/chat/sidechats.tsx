@@ -984,7 +984,7 @@ export function Sidechats({
             className="sidechat-t3-worked-more"
             onClick={() => setSettledLimit((current) => current + 15)}
           >
-            +{Math.min(15, remaining)} / {remaining}
+            {t('desktop.sidechats.showMore', { count: remaining })}
           </button>
         )}
       </>
