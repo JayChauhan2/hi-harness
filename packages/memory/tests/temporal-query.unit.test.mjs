@@ -117,7 +117,6 @@ test('abbreviated range ends inherit the calendar context of the start', () => {
     ['12月1日到5日', '2026-12-01', '2026-12-06'],
     ['2024年2月27号 ~ 29号', '2024-02-27', '2024-03-01'],
     ['2025年12月1日到12月5日', '2025-12-01', '2025-12-06'],
-    ['2025年12月29日到1月3日', '2025-12-29', '2026-01-04'],
     ['2025-12 到 2026-01', '2025-12-01', '2026-02-01'],
   ]) {
     const expected = range(from, to, 'range');
@@ -128,6 +127,28 @@ test('abbreviated range ends inherit the calendar context of the start', () => {
       literal,
     });
   }
+});
+
+test('explicit December dates roll into the following January independent of the request year', () => {
+  const literal = '2025年12月29日到1月3日';
+  const expected = range('2025-12-29', '2026-01-04', 'range');
+  assert.deepEqual(resolveTimeLiteral(literal), expected);
+  for (const now of ['2025-12-30', '2026-01-07', '2027-01-07']) {
+    assert.deepEqual(resolveTimeLiteral(literal, now), expected);
+    assert.deepEqual(analyzeQuery(`查${literal}的记录`, { now }).timeWindow, {
+      ...expected,
+      source: 'query',
+      literal,
+    });
+  }
+});
+
+test('a backwards or invalid abbreviated date does not borrow the request year', () => {
+  const now = '2028-03-01';
+  assert.equal(resolveTimeLiteral('2025年12月5日到12月1日', now), undefined);
+  assert.equal(resolveTimeLiteral('2025年12月29日到1月32日', now), undefined);
+  assert.equal(resolveTimeLiteral('2025年2月27日到2月29日', now), undefined);
+  assert.equal(resolveTimeLiteral('12月29日到1月3日', now), undefined);
 });
 
 test('whole weeks and ISO months retain their precision in queries', () => {
