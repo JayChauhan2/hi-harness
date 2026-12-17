@@ -1071,20 +1071,7 @@ export function Sidechats({
 
   return (
     <>
-      {onOpenSearch ? (
-        <button
-          type="button"
-          className="session-search-trigger"
-          aria-label={t('desktop.sidechats.search')}
-          onClick={onOpenSearch}
-        >
-          <Icon name="search" />
-          <span className="session-search-trigger-placeholder">
-            {t('desktop.sidechats.search')}
-          </span>
-          <kbd className="session-search-trigger-kbd">⌘K</kbd>
-        </button>
-      ) : (
+      {!onOpenSearch && (
         <UiSearchField
           className="session-search"
           ariaLabel={t('desktop.sidechats.search')}
@@ -1143,6 +1130,17 @@ export function Sidechats({
             <span className="sidechat-drop-hint">{t('desktop.sidechats.dropAtRoot')}</span>
           )}
           <div className="sidechat-heading-actions">
+            {onOpenSearch && (
+              <button
+                type="button"
+                className="icon-button project-switcher-trigger"
+                aria-label={t('desktop.sidechats.search')}
+                data-ui-tooltip={`${t('desktop.sidechats.search')} (⌘K)`}
+                onClick={onOpenSearch}
+              >
+                <Icon name="search" />
+              </button>
+            )}
             <ProjectSwitcherPopover
               open={projectPickerOpen}
               onOpenChange={setProjectPickerOpen}
