@@ -39,6 +39,8 @@ export interface SidechatDispatchDeps {
       replyText: string;
     },
   ): Promise<void>;
+  /** Optional poll interval override for tests; defaults to adaptive 2s → 5s → 15s backoff. */
+  pollIntervalMs?: number;
   append(
     context: RequestContext,
     input: { conversationId: string; clientMessageId: string; text: string },
@@ -145,46 +147,68 @@ export function createSidechatDispatchToolService(deps: SidechatDispatchDeps): T
       }
       // Wait for durable queue acceptance. Execution continues independently of Main Chat.
       await deps.append(context, { conversationId, clientMessageId: randomUUID(), text: prompt });
-      // Watch dispatched worker completion and wake Main Chat to speak the result back to the user.
+      // Watch dispatched worker completion until terminal delivery to Main Chat is acknowledged.
+      // Never drop long-running (>10m) workers; back off polling cadence gracefully while active.
       if (deps.getSnapshot && deps.notifyMainOnComplete) {
         const getSnapshot = deps.getSnapshot;
         const notifyMain = deps.notifyMainOnComplete;
         const startedAt = Date.now();
-        const maxWaitMs = 10 * 60_000;
-        const pollIntervalMs = 2000;
-        const timer = setInterval(() => {
-          void (async () => {
-            if (Date.now() - startedAt > maxWaitMs) {
-              clearInterval(timer);
+        let delivered = false;
+        let inFlight = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+
+        const nextDelayMs = () => {
+          if (deps.pollIntervalMs !== undefined) return deps.pollIntervalMs;
+          const elapsed = Date.now() - startedAt;
+          if (elapsed < 2 * 60_000) return 2_000;
+          if (elapsed < 15 * 60_000) return 5_000;
+          return 15_000;
+        };
+
+        const scheduleNext = () => {
+          if (delivered) return;
+          timer = setTimeout(() => void check(), nextDelayMs());
+          timer.unref?.();
+        };
+
+        const check = async () => {
+          if (delivered || inFlight) return;
+          inFlight = true;
+          try {
+            const snap = await getSnapshot(context, conversationId);
+            if (!snap) {
+              scheduleNext();
               return;
             }
-            try {
-              const snap = await getSnapshot(context, conversationId);
-              if (!snap) return;
-              if (
-                snap.status === 'queued' ||
-                snap.status === 'starting' ||
-                snap.status === 'running'
-              ) {
-                return;
-              }
-              clearInterval(timer);
-              const lastReply =
-                [...snap.messages].reverse().find((m) => m.role === 'assistant' && m.text.trim())
-                  ?.text ?? '';
-              await notifyMain(context, {
-                sidechatId: conversationId,
-                title,
-                harness: profile.kind,
-                status: snap.status,
-                replyText: lastReply.slice(0, 4000),
-              });
-            } catch {
-              clearInterval(timer);
+            if (
+              snap.status === 'queued' ||
+              snap.status === 'starting' ||
+              snap.status === 'running'
+            ) {
+              scheduleNext();
+              return;
             }
-          })();
-        }, pollIntervalMs);
-        timer.unref?.();
+            const lastReply =
+              [...snap.messages].reverse().find((m) => m.role === 'assistant' && m.text.trim())
+                ?.text ?? '';
+            await notifyMain(context, {
+              sidechatId: conversationId,
+              title,
+              harness: profile.kind,
+              status: snap.status,
+              replyText: lastReply.slice(0, 4000),
+            });
+            delivered = true;
+            if (timer) clearTimeout(timer);
+          } catch {
+            // Transient snapshot or delivery error: keep watching until terminal delivery succeeds.
+            scheduleNext();
+          } finally {
+            inFlight = false;
+          }
+        };
+
+        scheduleNext();
       }
       return {
         callId,

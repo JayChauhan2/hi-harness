@@ -140,3 +140,51 @@ test('sidechat_list bounds the request and reports managed and external threads 
   assert.equal(cli.status, 'attention');
   assert.equal(cli.toolCount, 3);
 });
+
+test('dispatched worker completing after 10 minutes still notifies Main Chat once terminal delivery succeeds', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const notifications = [];
+  let status = 'running';
+  let deliveryAttempts = 0;
+
+  const { service } = fixture({
+    async getSnapshot() {
+      return {
+        status,
+        messages:
+          status === 'idle' ? [{ role: 'assistant', text: 'Long run finished cleanly.' }] : [],
+      };
+    },
+    async notifyMainOnComplete(_context, info) {
+      deliveryAttempts += 1;
+      if (deliveryAttempts === 1) throw new Error('transient_delivery_error');
+      notifications.push(info);
+    },
+  });
+
+  const result = await service.invoke(owner, invocation);
+  assert.equal(result.isError, false);
+
+  // Advance past 12 minutes while the worker is still running.
+  for (let i = 0; i < 90; i++) {
+    t.mock.timers.tick(10_000);
+    await Promise.resolve();
+    await Promise.resolve();
+  }
+  assert.equal(notifications.length, 0);
+
+  // Worker completes after 15 minutes; first delivery throws, retry succeeds.
+  status = 'idle';
+  t.mock.timers.tick(15_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(deliveryAttempts, 1);
+  assert.equal(notifications.length, 0);
+
+  t.mock.timers.tick(15_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].replyText, 'Long run finished cleanly.');
+  assert.equal(notifications[0].harness, 'codex');
+});

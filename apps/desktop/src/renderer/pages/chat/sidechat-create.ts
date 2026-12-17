@@ -90,16 +90,6 @@ export async function readySidechatSources(
       .map((profile) => profile.profileId),
   );
   const candidates = sources.filter((source) => readyIds.has(source.profileId));
-  const nonPiReady = candidates.filter((source) => source.kind !== 'pi');
-  // If a non-Pi runtime (e.g. Antigravity, Codex) is already ready, skip the
-  // slow Pi model-catalog probe (up to 3s) so New Chat opens immediately.
-  if (nonPiReady.length > 0) {
-    return {
-      sources: nonPiReady,
-      anyAvailable,
-      needsPiModel: false,
-    };
-  }
   const modelChecks = await Promise.allSettled(
     candidates.map(async (source) => {
       // Pi can pass its CLI probe with a temporary model, but a new chat needs a configured one.
@@ -142,12 +132,14 @@ export async function createSidechatDraft(
   clientConversationId: string,
 ) {
   const draft = await client.createHistoryDraft(profileId, clientConversationId);
-  // Open immediately instead of blocking on a second selectRuntime round-trip;
-  // resolve the default model in the background when the draft doesn't carry one.
-  if (!draft.model) {
-    void client.selectRuntime(draft.conversationId, { profileId }).catch(() => {});
+  // A draft may already carry a model, for example when Pi copied the current selection.
+  if (draft.model) return draft;
+  try {
+    return await client.selectRuntime(draft.conversationId, { profileId });
+  } catch {
+    // Keep the draft: the service resolves the same default again when the first turn starts.
+    return draft;
   }
-  return draft;
 }
 
 /** Orders the picker by harness name, keeps the selection valid, and enables Create. */
