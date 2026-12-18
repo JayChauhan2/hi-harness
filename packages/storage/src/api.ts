@@ -253,7 +253,9 @@ export type OutputIndexQuery =
   | { kind: 'children'; parent: string; after: string }
   | { kind: 'history'; item: string }
   | { kind: 'attention' }
-  | { kind: 'resume'; after: string };
+  | { kind: 'resume'; after: string }
+  /** Output requests whose engagement window is still open, by id. */
+  | { kind: 'engagement'; after: string };
 
 export interface StorageTransaction {
   /** Ownership-only keys for channel cleanup. Interceptors still govern each delete. */

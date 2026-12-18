@@ -970,6 +970,48 @@ test('a restart closes overdue engagement windows and resumes the open ones', as
   );
 });
 
+test('restart and observations reach every open window behind more than a hundred newer outputs', async (t) => {
+  const f = await fixture(t);
+  const e = engagementFixture(f);
+  const old = await settled(f.service, (await f.request('Old', 'old')).requestId);
+  await f.service.close();
+  f.state.scheduled.clear();
+  // A hundred newer background outputs push the oldest window out of the newest hundred.
+  const ids = [old.requestId];
+  await f.storage.transaction(context, async (tx) => {
+    const { value } = await tx.get('output-requests', old.requestId);
+    for (let i = 1; i <= 100; i++) {
+      const requestId = `${old.requestId}-${String(i).padStart(3, '0')}`;
+      ids.push(requestId);
+      await tx.put('output-requests', {
+        id: requestId,
+        expectedRevision: null,
+        value: {
+          ...value,
+          requestId,
+          fingerprint: `${value.fingerprint}-${i}`,
+          createdAt: new Date(Date.parse(value.createdAt) + i * 1000).toISOString(),
+        },
+      });
+    }
+  });
+  e.later(3_600_000);
+  const restarted = f.create();
+  await restarted.resume(context);
+  assert.equal(e.windows().length, ids.length);
+  const messagedAt = f.state.time.toISOString();
+  restarted.observeUserMessage(context, 'main');
+  await settled(restarted, old.requestId);
+  await restarted.close();
+  f.state.scheduled.clear();
+  e.later(day);
+  await f.create().resume(context);
+  assert.deepEqual(
+    e.outcomes().sort(([a], [b]) => a.localeCompare(b)),
+    ids.sort().map((id) => [id, 'conversation_message', undefined, messagedAt]),
+  );
+});
+
 test('an unavailable scheduler does not hold up delivery; the window closes on the next resume', async (t) => {
   const f = await fixture(t);
   const e = engagementFixture(f);

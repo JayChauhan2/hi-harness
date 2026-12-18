@@ -315,6 +315,13 @@ export const PROGRESS_META_TASK_INDEX_SQL = `CREATE INDEX IF NOT EXISTS records_
   id
 ) WHERE collection = 'progress-meta' AND json_valid(value) AND (CASE WHEN json_valid(value) THEN json_extract(value, '$.taskId') END) IS NOT NULL;`;
 
+/** Output requests whose engagement window is still open; the reader repeats this predicate verbatim. */
+export const OPEN_ENGAGEMENT_WHERE = `collection='output-requests' AND json_extract(value,'$.engagement.until') IS NOT NULL
+  AND json_extract(value,'$.engagement.closed') IS NULL`;
+
+export const OPEN_ENGAGEMENT_INDEX_SQL = `CREATE INDEX IF NOT EXISTS records_output_engagement ON records
+  (tenant,account,agent,json_extract(value,'$.principalId'),id) WHERE ${OPEN_ENGAGEMENT_WHERE};`;
+
 /**
  * Rebuildable v2-only runtime query optimization indexes for `pa-main.sqlite`.
  * Maintained idempotently on writable v2 open, v1->v2 migration, and v2->v2 logical rebuild;
@@ -323,6 +330,7 @@ export const PROGRESS_META_TASK_INDEX_SQL = `CREATE INDEX IF NOT EXISTS records_
 export const PA_MAIN_RUNTIME_INDEX_STATEMENTS: readonly string[] = [
   PROGRESS_FEED_TIME_INDEX_SQL,
   PROGRESS_META_TASK_INDEX_SQL,
+  OPEN_ENGAGEMENT_INDEX_SQL,
 ];
 
 export const PA_MAIN_INDEX_STATEMENTS: readonly string[] = [

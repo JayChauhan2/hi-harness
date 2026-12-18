@@ -807,34 +807,37 @@ export function createOutputService(deps: OutputDependencies): OutputService {
       }
     return r;
   }
-  const observing = new Set<Promise<void>>();
-  function track(work: Promise<void>) {
-    const job: Promise<void> = work.catch(deps.onError).finally(() => observing.delete(job));
+  const observing = new Set<Promise<unknown>>();
+  function track(work: Promise<unknown>) {
+    const job: Promise<unknown> = work.catch(deps.onError).finally(() => observing.delete(job));
     observing.add(job);
   }
-  /** Engagement is analytics: it changes no version, delivery or receipt of the request. */
+  /**
+   * Engagement is analytics: it changes no version, delivery or receipt of the request.
+   * Returns the windows left open.
+   */
   async function engage(
     context: RequestContext,
-    ids: string[] | 'attention',
+    ids: string[],
     decide: (open: Engaged[]) => void,
-  ) {
-    const ended = await tx(context, async (t) => {
-      const rows = (
-        await t.getMany<Record>(
-          collection,
-          ids === 'attention' ? await t.outputIds(context.principalId, { kind: 'attention' }) : ids,
-        )
-      ).filter((row) => row.value.engagement && !row.value.engagement.closed);
+  ): Promise<Engaged[]> {
+    const { ended, open } = await tx(context, async (t) => {
+      const rows = (await t.getMany<Record>(collection, ids)).filter(
+        (row) => row.value.engagement && !row.value.engagement.closed,
+      );
       const before = rows.map((row) => JSON.stringify(row.value.engagement));
       decide(rows.map((row) => row.value as Engaged));
-      const done: Engaged[] = [];
+      const ended: Engaged[] = [];
       for (const [i, row] of rows.entries()) {
         const r = row.value as Engaged;
         if (JSON.stringify(r.engagement) === before[i]) continue;
         await t.put(collection, { id: r.requestId, expectedRevision: row.revision, value: r });
-        if (r.engagement.closed) done.push(r);
+        if (r.engagement.closed) ended.push(r);
       }
-      return done;
+      return {
+        ended,
+        open: rows.map((row) => row.value as Engaged).filter((r) => !r.engagement.closed),
+      };
     });
     for (const { engagement: e, ...r } of ended)
       report(context, r, {
@@ -850,6 +853,19 @@ export function createOutputService(deps: OutputDependencies): OutputService {
         ...(e.viewedAt && { conversation_viewed_at: e.viewedAt }),
         ...(e.messagedAt && { conversation_message_at: e.messagedAt }),
       });
+    return open;
+  }
+  /** Every open window, however many outputs were written since. */
+  async function engageOpen(context: RequestContext, decide: (open: Engaged[]) => void) {
+    const open: Engaged[] = [];
+    for (let after = ''; ; ) {
+      const ids = await tx(context, (t) =>
+        t.outputIds(context.principalId, { kind: 'engagement', after }),
+      );
+      if (!ids.length) return open;
+      open.push(...(await engage(context, ids, decide)));
+      after = ids.at(-1)!;
+    }
   }
   function expire(open: Engaged[]) {
     for (const { engagement: e } of open) if (Date.parse(e.until) <= +now()) e.closed = true;
@@ -1461,7 +1477,7 @@ export function createOutputService(deps: OutputDependencies): OutputService {
       checkOverdueOnPresence(context);
       if (closed || !sample.foreground || !sample.active) return;
       track(
-        engage(context, 'attention', (open) => {
+        engageOpen(context, (open) => {
           for (const r of open)
             if (
               viewing(sample, r) &&
@@ -1475,7 +1491,7 @@ export function createOutputService(deps: OutputDependencies): OutputService {
     observeUserMessage(context, conversationId) {
       if (closed) return;
       track(
-        engage(context, 'attention', (open) => {
+        engageOpen(context, (open) => {
           const at = now().toISOString();
           for (const r of open)
             if (r.origin.conversationId === conversationId && r.engagement.until > at)
@@ -2012,9 +2028,7 @@ export function createOutputService(deps: OutputDependencies): OutputService {
           if (r.notifiedVersion < r.version) await publish(context, r);
         }
       }
-      await engage(context, 'attention', expire);
-      for (const r of await tx(context, (t) => indexed(t, context, { kind: 'attention' })))
-        if (r.engagement && !r.engagement.closed) watchEngagement(context, r);
+      for (const r of await engageOpen(context, expire)) watchEngagement(context, r);
     },
     isIdle: () => jobs.size === 0 && claiming.size === 0 && observing.size === 0,
     async close() {

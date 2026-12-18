@@ -380,6 +380,25 @@ describe('@hi-harness/sqlite-store-shared', () => {
         );
       });
 
+      // Open engagement windows come from the record itself, independent of the output_index cap.
+      await manager.transaction(ctxA, async (tx) => {
+        const engagement = (id, principalId, window) =>
+          tx.put('output-requests', {
+            id,
+            expectedRevision: null,
+            value: { principalId, status: 'written', engagement: window },
+          });
+        await engagement('out-3', 'user-1', { until: '2026-01-02T10:00:00.000Z' });
+        await engagement('out-4', 'user-1', { until: '2026-01-02T10:00:00.000Z', closed: true });
+        await engagement('out-5', 'user-2', { until: '2026-01-02T10:00:00.000Z' });
+      });
+      await manager.transaction(ctxA, async (tx) => {
+        assert.deepEqual(await tx.outputIds('user-1', { kind: 'engagement', after: '' }), [
+          'out-3',
+        ]);
+        assert.deepEqual(await tx.outputIds('user-1', { kind: 'engagement', after: 'out-3' }), []);
+      });
+
       // 2. Outbox round-trip + duplicate conflict
       await manager.transaction(ctxA, async (tx) => {
         await tx.appendOutbox({ id: 'ob-1', destination: 'webhook', payload: { ok: true } });

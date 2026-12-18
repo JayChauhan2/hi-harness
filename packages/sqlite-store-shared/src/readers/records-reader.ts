@@ -28,7 +28,12 @@ import {
   type StoredRecord,
   type StoredScheduleQuery,
 } from '@hi-harness/storage';
-import { assertSqlIdentifier, diagnosticPredicatesFor, seedOutputIndexSql } from '../schema.js';
+import {
+  assertSqlIdentifier,
+  diagnosticPredicatesFor,
+  OPEN_ENGAGEMENT_WHERE,
+  seedOutputIndexSql,
+} from '../schema.js';
 import { createSqliteHistoryReader } from './history-read.js';
 
 export type RecordDbResolver = (
@@ -852,6 +857,14 @@ export function createSqliteRecordsReader(
       const db = resolveDb(scope, 'main');
       if (!db) return [];
       const scopeVals = scopeTuple(scope);
+      if (query.kind === 'engagement')
+        return prepareCached(
+          db,
+          `SELECT id AS value FROM ${table} WHERE ${OWNER} AND ${OPEN_ENGAGEMENT_WHERE}
+          AND json_extract(value,'$.principalId')=? AND id>? ORDER BY id LIMIT 100`,
+        )
+          .all(...scopeVals, principal, query.after)
+          .map((row) => String(row['value']));
       ensureOutputIndex(db, scopeVals);
       let clause: string;
       const args: string[] = [];
