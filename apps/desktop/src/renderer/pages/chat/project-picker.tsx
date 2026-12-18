@@ -105,7 +105,7 @@ export function ProjectSwitcherPopover({
   showArchived?: boolean;
   onToggleArchived?(): void;
 }) {
-  const chinese = useDesktopLanguage() === 'zh-CN';
+  useDesktopLanguage();
   const [view, setView] = useState<'list' | 'sources' | 'create'>('list');
   const [sourceKind, setSourceKind] = useState<ProjectSourceKind>('new');
   const [search, setSearch] = useState('');
@@ -152,31 +152,25 @@ export function ProjectSwitcherPopover({
     {
       kind: 'new',
       title: t('desktop.sidechats.projectSourceNew'),
-      description: chinese ? '按名称创建会话分组' : 'Group conversations by project name',
+      description: t('desktop.sidechats.projectSourceNewDesc'),
       placeholder: t('desktop.sidechats.projectNamePlaceholder'),
     },
     {
       kind: 'local',
       title: t('desktop.sidechats.projectSourceLocal'),
-      description: chinese
-        ? '用输入的目录名分组，不读取文件'
-        : 'Group by folder name without reading files',
+      description: t('desktop.sidechats.projectSourceLocalDesc'),
       placeholder: '/Users/you/workspace/my-project',
     },
     {
       kind: 'git',
       title: t('desktop.sidechats.projectSourceGit'),
-      description: chinese
-        ? '从 Git 地址提取仓库名作为分组名'
-        : 'Use the repository name from a Git URL',
+      description: t('desktop.sidechats.projectSourceGitDesc'),
       placeholder: 'https://github.com/org/repo.git',
     },
     {
       kind: 'github',
       title: t('desktop.sidechats.projectSourceGithub'),
-      description: chinese
-        ? '用 owner/repo 中的仓库名分组'
-        : 'Group by the repository name in owner/repo',
+      description: t('desktop.sidechats.projectSourceGithubDesc'),
       placeholder: 'owner/repo',
     },
   ];
@@ -324,7 +318,7 @@ export function ProjectSwitcherPopover({
                 {filteredProjects.length > 0 && <div className="project-switcher-divider" />}
                 {needle && filteredProjects.length === 0 && (
                   <div role="status" className="project-switcher-section-label">
-                    {chinese ? '无匹配项目' : 'No matching projects'}
+                    {t('desktop.sidechats.projectNoMatches')}
                   </div>
                 )}
                 {filteredProjects.map((project) => {

@@ -79,7 +79,7 @@ export function buildLocalConversationHits(
   const results: ConversationSearchResult[] = [];
   const mainSnippet = cleanSearchSnippet(ctx.mainPreview);
 
-  const mainScore = scoreLocalText(query, tokens, `${ctx.agentName} 主聊 main ${mainSnippet}`);
+  const mainScore = scoreLocalText(query, tokens, `${ctx.agentName} main ${mainSnippet}`);
   if (!tokens.length || mainScore > 0) {
     results.push({
       key: 'main',
@@ -95,7 +95,7 @@ export function buildLocalConversationHits(
   }
 
   for (const goal of ctx.goals) {
-    const score = scoreLocalText(query, tokens, `${goal.title} goal 目标`);
+    const score = scoreLocalText(query, tokens, `${goal.title} goal`);
     if (!tokens.length || score > 0) {
       results.push({
         key: `goal:${goal.goalId}`,

@@ -10,7 +10,7 @@ import type {
 import { memoryClient } from '../../host/chat-client.js';
 import { Icon } from '../../ui/components.js';
 import { LoadingSpinner } from '../../ui/loading.js';
-import { useDesktopLanguage } from '../../i18n/locale.js';
+import { t } from '../../i18n/locale.js';
 import { runtimeIcons } from '../harnesses/harness-settings.js';
 import { sidechatDisplayTitle } from './chat-timeline.js';
 import {
@@ -23,15 +23,20 @@ import './conversation-search-palette.css';
 
 type Client = ReturnType<typeof createChatClient>;
 
-function formatRelTime(iso: string | undefined, zh: boolean): string {
+function formatRelTime(iso: string | undefined): string {
   if (!iso) return '';
   const mins = Math.floor((Date.now() - Date.parse(iso)) / 60_000);
-  if (!Number.isFinite(mins) || mins < 1) return zh ? '刚刚' : 'now';
-  if (mins < 60) return zh ? `${mins} 分钟前` : `${mins}m`;
+  if (!Number.isFinite(mins) || mins < 1) return t('desktop.sidechats.now');
+  if (mins < 60) return t('desktop.sidechats.minutes', { count: mins });
   const hrs = Math.floor(mins / 60);
-  if (hrs < 24) return zh ? `${hrs} 小时前` : `${hrs}h`;
+  if (hrs < 24) return t('desktop.sidechats.hours', { count: hrs });
   const days = Math.floor(hrs / 24);
-  return zh ? `${days} 天前` : `${days}d`;
+  return t('desktop.sidechats.days', { count: days });
+}
+
+interface RemoteHitsState<T> {
+  query: string;
+  items: T[];
 }
 
 export function ConversationSearchPalette({
@@ -57,7 +62,6 @@ export function ConversationSearchPalette({
   onOpenSidechat(conversationId: string): Promise<void> | void;
   onNewSidechat(sources: import('@hi-harness/contracts').SidechatWorkspace['sources']): void;
 }) {
-  const zh = useDesktopLanguage() === 'zh-CN';
   const [query, setQuery] = useState('');
   const [scope, setScope] = useState<SearchScope>('all');
   const [sidechats, setSidechats] = useState<SidechatSummary[]>([]);
@@ -65,8 +69,14 @@ export function ConversationSearchPalette({
     import('@hi-harness/contracts').SidechatWorkspace['sources']
   >([]);
   const [folderNames, setFolderNames] = useState<Map<string, string>>(new Map());
-  const [recentHits, setRecentHits] = useState<RecentMessageHit[]>([]);
-  const [memoryHits, setMemoryHits] = useState<MemoryRecallItem[]>([]);
+  const [recentState, setRecentState] = useState<RemoteHitsState<RecentMessageHit>>({
+    query: '',
+    items: [],
+  });
+  const [memoryState, setMemoryState] = useState<RemoteHitsState<MemoryRecallItem>>({
+    query: '',
+    items: [],
+  });
   const [searching, setSearching] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -76,8 +86,8 @@ export function ConversationSearchPalette({
     if (!open) return;
     setQuery('');
     setScope('all');
-    setRecentHits([]);
-    setMemoryHits([]);
+    setRecentState({ query: '', items: [] });
+    setMemoryState({ query: '', items: [] });
     setActiveIndex(0);
     const timer = globalThis.setTimeout(() => inputRef.current?.focus(), 20);
     void client
@@ -95,8 +105,8 @@ export function ConversationSearchPalette({
     if (!open) return;
     const trimmed = query.trim();
     if (!trimmed) {
-      setRecentHits([]);
-      setMemoryHits([]);
+      setRecentState({ query: '', items: [] });
+      setMemoryState({ query: '', items: [] });
       setSearching(false);
       return;
     }
@@ -124,8 +134,11 @@ export function ConversationSearchPalette({
           memoryRes.status === 'fulfilled' && memoryRes.value.recent?.state === 'used'
             ? [...memoryRes.value.recent.items]
             : [];
-        setRecentHits([...recentFromApi, ...recentFromMemory]);
-        setMemoryHits(memoryRes.status === 'fulfilled' ? [...memoryRes.value.items] : []);
+        setRecentState({ query: trimmed, items: [...recentFromApi, ...recentFromMemory] });
+        setMemoryState({
+          query: trimmed,
+          items: memoryRes.status === 'fulfilled' ? [...memoryRes.value.items] : [],
+        });
         setSearching(false);
       });
     }, 150);
@@ -137,21 +150,26 @@ export function ConversationSearchPalette({
     [agentName, mainPreview, goals, sidechats, folderNames],
   );
 
+  const trimmedQuery = query.trim();
   const hits = useMemo(() => {
     const local = buildLocalConversationHits(query, searchCtx);
-    const merged = query.trim()
-      ? fuseHybridConversationHits(local, recentHits, memoryHits, searchCtx)
+    // Only merge remote BM25 / vector hits when they belong to the current query,
+    // preventing stale results from query A from leaking into query B while debouncing.
+    const matchedRecent = recentState.query === trimmedQuery ? recentState.items : [];
+    const matchedMemory = memoryState.query === trimmedQuery ? memoryState.items : [];
+    const merged = trimmedQuery
+      ? fuseHybridConversationHits(local, matchedRecent, matchedMemory, searchCtx)
       : local;
     const scoped = scope === 'all' ? merged : merged.filter((item) => item.scope === scope);
     return scoped.slice(0, 20);
-  }, [query, searchCtx, recentHits, memoryHits, scope]);
+  }, [query, trimmedQuery, searchCtx, recentState, memoryState, scope]);
 
   const quickActions = useMemo(() => {
-    if (query.trim().length > 0) return [];
+    if (trimmedQuery.length > 0) return [];
     return [
       {
         id: 'new-sidechat',
-        label: zh ? '新建旁聊' : 'New side chat',
+        label: t('desktop.sidechats.newChat'),
         shortcut: '⌘N',
         icon: 'plus' as const,
         run: () => {
@@ -161,7 +179,7 @@ export function ConversationSearchPalette({
       },
       {
         id: 'open-main',
-        label: zh ? `回到主聊（${agentName}）` : `Open main chat (${agentName})`,
+        label: t('desktop.search.openMain', { agentName }),
         shortcut: '⌘1',
         icon: 'chat' as const,
         run: () => {
@@ -170,7 +188,7 @@ export function ConversationSearchPalette({
         },
       },
     ];
-  }, [query, zh, agentName, onClose, onNewSidechat, onOpenMain, sources]);
+  }, [trimmedQuery, agentName, onClose, onNewSidechat, onOpenMain, sources]);
 
   const totalCount = quickActions.length + hits.length;
 
@@ -215,11 +233,11 @@ export function ConversationSearchPalette({
   if (!open) return null;
 
   const scopes: { id: SearchScope; label: string }[] = [
-    { id: 'all', label: zh ? '全部' : 'All' },
-    { id: 'sidechat', label: zh ? '旁聊' : 'Side chats' },
-    { id: 'goal', label: zh ? '目标' : 'Goals' },
-    { id: 'main', label: zh ? '主聊' : 'Main' },
-    { id: 'external', label: zh ? '外部 CLI' : 'External CLI' },
+    { id: 'all', label: t('desktop.search.scopeAll') },
+    { id: 'sidechat', label: t('desktop.search.scopeSidechat') },
+    { id: 'goal', label: t('desktop.search.scopeGoal') },
+    { id: 'main', label: t('desktop.search.scopeMain') },
+    { id: 'external', label: t('desktop.sidechats.externalCli') },
   ];
 
   return createPortal(
@@ -234,7 +252,7 @@ export function ConversationSearchPalette({
         className="conv-search-dialog"
         role="dialog"
         aria-modal="true"
-        aria-label={zh ? '搜索会话' : 'Search conversations'}
+        aria-label={t('desktop.sidechats.search')}
         onKeyDown={handleKeyDown}
       >
         <div className="conv-search-header">
@@ -244,11 +262,7 @@ export function ConversationSearchPalette({
             type="search"
             className="conv-search-input"
             value={query}
-            placeholder={
-              zh
-                ? `搜索 ${agentName} 的会话、关键词或语义内容…`
-                : `Search ${agentName} chats, keywords, or topics…`
-            }
+            placeholder={t('desktop.search.placeholder', { agentName })}
             onChange={(event) => setQuery(event.target.value)}
           />
           {searching ? (
@@ -257,7 +271,7 @@ export function ConversationSearchPalette({
             <button
               type="button"
               className="icon-button conv-search-clear"
-              aria-label={zh ? '清空搜索' : 'Clear search'}
+              aria-label={t('desktop.search.clear')}
               onClick={() => setQuery('')}
             >
               <Icon name="close" />
@@ -270,7 +284,7 @@ export function ConversationSearchPalette({
         <div className="conv-search-body" role="listbox">
           {quickActions.length > 0 && (
             <div className="conv-search-group">
-              <div className="conv-search-group-label">{zh ? '快捷操作' : 'Quick actions'}</div>
+              <div className="conv-search-group-label">{t('desktop.search.quickActions')}</div>
               {quickActions.map((action, idx) => (
                 <button
                   key={action.id}
@@ -295,23 +309,13 @@ export function ConversationSearchPalette({
 
           <div className="conv-search-group">
             <div className="conv-search-group-label">
-              {query.trim()
-                ? zh
-                  ? `匹配会话 (${hits.length})`
-                  : `Matching chats (${hits.length})`
-                : zh
-                  ? '最近会话'
-                  : 'Recent chats'}
+              {trimmedQuery
+                ? t('desktop.search.matchingChats', { count: hits.length })
+                : t('desktop.search.recentChats')}
             </div>
             {hits.length === 0 ? (
               <div className="conv-search-empty">
-                {searching
-                  ? zh
-                    ? '正在通过 BM25 与向量语义检索…'
-                    : 'Searching with BM25 & vector recall…'
-                  : zh
-                    ? '未找到匹配的会话'
-                    : 'No matching conversations'}
+                {searching ? t('desktop.search.searching') : t('desktop.search.empty')}
               </div>
             ) : (
               hits.map((hit, idx) => {
@@ -356,16 +360,16 @@ export function ConversationSearchPalette({
                       )}
                     </span>
                     <span className="conv-search-row-meta">
-                      {query.trim() && (isSemantic || isKeyword) && (
+                      {trimmedQuery && (isSemantic || isKeyword) && (
                         <span
                           className={`conv-search-match-tag${isSemantic ? ' is-semantic' : ''}`}
                         >
-                          {isSemantic ? (zh ? '语义' : 'Vector') : zh ? 'BM25' : 'BM25'}
+                          {isSemantic ? t('desktop.search.semantic') : 'BM25'}
                         </span>
                       )}
                       {hit.tag && <span className="conv-search-tag">{hit.tag}</span>}
                       {hit.updatedAt && (
-                        <span className="conv-search-time">{formatRelTime(hit.updatedAt, zh)}</span>
+                        <span className="conv-search-time">{formatRelTime(hit.updatedAt)}</span>
                       )}
                     </span>
                   </button>
@@ -395,7 +399,7 @@ export function ConversationSearchPalette({
               <kbd>↑</kbd> <kbd>↓</kbd>
             </span>
             <span>
-              <kbd>↵</kbd> {zh ? '打开' : 'Open'}
+              <kbd>↵</kbd> {t('desktop.search.open')}
             </span>
           </div>
         </div>

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react';
 import type { createChatClient } from '@hi-harness/client-sdk';
 import type {
   ChatProfile,
@@ -60,6 +60,15 @@ export function NewSidechatPage({
   const [text, setText] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
+  const pendingSubmission = useRef<
+    | {
+        profileId: string;
+        text: string;
+        clientConversationId: string;
+        clientMessageId: string;
+      }
+    | undefined
+  >(undefined);
 
   const favorites = useModelFavorites(scopeKey);
   const directory = useRuntimeCatalogs(client, scopeKey, harnessRevision, modelSettingsRevision, 0);
@@ -101,6 +110,7 @@ export function NewSidechatPage({
   }, [activeCatalog?.items, selectedModel]);
 
   function handleSelectExecution(patch: ExecutionSelectionPatch) {
+    pendingSubmission.current = undefined;
     setProfileId(patch.profileId);
     setSelectedModel(patch.model ?? undefined);
   }
@@ -115,8 +125,19 @@ export function NewSidechatPage({
     setSubmitting(true);
     setError('');
     const title = queryToTitle(trimmed);
-    const clientConversationId = crypto.randomUUID();
-    const clientMessageId = crypto.randomUUID();
+    // Reuse clientConversationId & clientMessageId across unconfirmed retries
+    // so server-side deduplication recovers the original draft instead of creating a duplicate run.
+    const existing = pendingSubmission.current;
+    const submission =
+      existing && existing.profileId === activeProfileId && existing.text === trimmed
+        ? existing
+        : (pendingSubmission.current = {
+            profileId: activeProfileId,
+            text: trimmed,
+            clientConversationId: crypto.randomUUID(),
+            clientMessageId: crypto.randomUUID(),
+          });
+    const { clientConversationId, clientMessageId } = submission;
     try {
       const draft = await client.createHistoryDraft(activeProfileId, clientConversationId);
       if (effectiveModel) {
@@ -143,6 +164,7 @@ export function NewSidechatPage({
       }
       void Promise.allSettled(ops);
       await client.send(draft.conversationId, trimmed, clientMessageId, { response: 'receipt' });
+      pendingSubmission.current = undefined;
       window.dispatchEvent(new Event('hh-sidechats-changed'));
       const snapshot: ChatSnapshot = {
         ...draft,
@@ -216,12 +238,12 @@ export function NewSidechatPage({
           <div className="new-sidechat-hero">
             <h1>
               {projectName
-                ? `在 ${projectName} 中，想让 ${agentName} 帮你处理什么？`
-                : `想让 ${agentName} 帮你处理什么？`}
+                ? t('desktop.newSidechat.heroInProject', { projectName, agentName })
+                : t('desktop.newSidechat.hero', { agentName })}
             </h1>
             {projectName && (
               <button type="button" className="new-sidechat-sublink" onClick={onClearProject}>
-                或不关联项目直接开始
+                {t('desktop.newSidechat.withoutProject')}
               </button>
             )}
           </div>
@@ -233,8 +255,11 @@ export function NewSidechatPage({
                 autoFocus
                 disabled={submitting}
                 value={text}
-                placeholder={`发消息给 ${agentName}…`}
-                onChange={(event) => setText(event.target.value)}
+                placeholder={t('desktop.newSidechat.placeholder', { agentName })}
+                onChange={(event) => {
+                  pendingSubmission.current = undefined;
+                  setText(event.target.value);
+                }}
                 onKeyDown={handleKeyDown}
               />
             </div>

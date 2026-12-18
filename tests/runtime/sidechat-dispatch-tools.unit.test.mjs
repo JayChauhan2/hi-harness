@@ -188,3 +188,46 @@ test('dispatched worker completing after 10 minutes still notifies Main Chat onc
   assert.equal(notifications[0].replyText, 'Long run finished cleanly.');
   assert.equal(notifications[0].harness, 'codex');
 });
+
+test('awaiting_approval does not prematurely trigger Main Chat completion until worker reaches a terminal state', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const notifications = [];
+  let status = 'running';
+  let messages = [];
+
+  const { service } = fixture({
+    async getSnapshot() {
+      return { status, messages };
+    },
+    async notifyMainOnComplete(_context, info) {
+      notifications.push(info);
+    },
+  });
+
+  const result = await service.invoke(owner, invocation);
+  assert.equal(result.isError, false);
+
+  // Worker pauses for user approval — must NOT notify Main Chat as completed.
+  status = 'awaiting_approval';
+  t.mock.timers.tick(2_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(notifications.length, 0);
+
+  // User approves and worker resumes running.
+  status = 'running';
+  t.mock.timers.tick(2_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(notifications.length, 0);
+
+  // Worker finishes cleanly — now Main Chat is notified with the final reply.
+  status = 'succeeded';
+  messages = [{ role: 'assistant', text: 'Approved and completed.' }];
+  t.mock.timers.tick(2_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].replyText, 'Approved and completed.');
+  assert.equal(notifications[0].status, 'succeeded');
+});

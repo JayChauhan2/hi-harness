@@ -48,6 +48,21 @@ export interface ExternalCodexDetail {
 interface CachedEntry {
   summary: SidechatSummary;
   filePath: string;
+  mtimeMs: number;
+  hasActiveTask: boolean;
+  errorCount: number;
+  patchedCount: number;
+}
+
+export function deriveExternalCodexStatus(
+  facts: { mtimeMs: number; hasActiveTask: boolean; errorCount: number; patchedCount: number },
+  nowMs = Date.now(),
+): NonNullable<SidechatSummary['status']> {
+  const ageMs = nowMs - facts.mtimeMs;
+  if (facts.hasActiveTask && ageMs < 15 * 60_000) return 'running';
+  if (facts.errorCount > 0 && ageMs < 24 * 3600_000) return 'attention';
+  if (facts.patchedCount > 0 && ageMs < 24 * 3600_000) return 'review';
+  return 'done';
 }
 
 export function isExternalCodexId(id: string): boolean {
@@ -224,15 +239,8 @@ async function scanExternalCodex(home: string): Promise<CachedEntry[]> {
       firstUser.split('\n')[0]?.slice(0, 56) ||
       `${sourceLabel} (${repo})`;
 
-    const ageMs = Date.now() - f.mtimeMs;
-    const status: SidechatSummary['status'] =
-      taskStarted > taskComplete && ageMs < 15 * 60_000
-        ? 'running'
-        : errorCount > 0 && ageMs < 24 * 3600_000
-          ? 'attention'
-          : patched.size > 0 && ageMs < 24 * 3600_000
-            ? 'review'
-            : 'done';
+    const hasActiveTask = taskStarted > taskComplete;
+    const patchedCount = patched.size;
 
     const summaryLine = lastAsst
       .replace(/[#*`>[\]]/g, '')
@@ -242,6 +250,10 @@ async function scanExternalCodex(home: string): Promise<CachedEntry[]> {
 
     const entry: CachedEntry = {
       filePath: f.path,
+      mtimeMs: f.mtimeMs,
+      hasActiveTask,
+      errorCount,
+      patchedCount,
       summary: {
         conversationId: `${EXT_PREFIX}${nativeId}`,
         title,
@@ -255,9 +267,8 @@ async function scanExternalCodex(home: string): Promise<CachedEntry[]> {
         sidechatOrigin: 'external',
         repo,
         ...(branch ? { branch } : {}),
-        status,
         toolCount,
-        patchedFileCount: patched.size,
+        patchedFileCount: patchedCount,
         ...(summaryLine ? { summaryLine } : {}),
       },
     };
@@ -298,7 +309,12 @@ export function createExternalCodexReader(home: string, profileId: string) {
   }
   return {
     async list() {
-      return (await entries()).map(({ summary }) => ({ ...summary, profileId }));
+      const nowMs = Date.now();
+      return (await entries()).map((entry) => ({
+        ...entry.summary,
+        profileId,
+        status: deriveExternalCodexStatus(entry, nowMs),
+      }));
     },
     async get(conversationId: string) {
       const entry = (await entries()).find(

@@ -1374,11 +1374,16 @@ function PersonalAgentApp({
   }, []);
   const [mainChatOpened, setMainChatOpened] = useState(page === 'chat');
   const [chatTarget, setChatTarget] = useState<ChatTarget>({ kind: 'main' });
+  const navigationSeq = useRef(0);
+  const navigateChatTarget = (target: ChatTarget) => {
+    navigationSeq.current += 1;
+    setChatTarget(target);
+  };
   useEffect(() => {
     const onOpenSidechat = (event: Event) => {
       const snapshot = (event as CustomEvent<ChatSnapshot>).detail;
       if (!snapshot) return;
-      setChatTarget({ kind: 'history', snapshot });
+      navigateChatTarget({ kind: 'history', snapshot });
       setPage('chat');
     };
     window.addEventListener('hh-open-sidechat', onOpenSidechat);
@@ -2050,16 +2055,18 @@ function PersonalAgentApp({
         mainPreview={mainChatPreview}
         goals={navigationGoals}
         onOpenMain={() => {
-          setChatTarget({ kind: 'main' });
+          navigateChatTarget({ kind: 'main' });
           show('chat');
         }}
         onOpenGoal={(goal) => {
-          setChatTarget({ kind: 'goal', goalId: goal.goalId, title: goal.title });
+          navigateChatTarget({ kind: 'goal', goalId: goal.goalId, title: goal.title });
           show('chat');
         }}
         onOpenSidechat={async (conversationId) => {
+          const seq = ++navigationSeq.current;
           try {
             const snapshot = await client.get(conversationId);
+            if (seq !== navigationSeq.current) return;
             setChatTarget({ kind: 'history', snapshot });
             show('chat');
           } catch {
@@ -2067,7 +2074,7 @@ function PersonalAgentApp({
           }
         }}
         onNewSidechat={(sources) => {
-          setChatTarget({ kind: 'new-sidechat', projectId: null, sources });
+          navigateChatTarget({ kind: 'new-sidechat', projectId: null, sources });
           show('chat');
         }}
       />
@@ -2394,11 +2401,11 @@ function PersonalAgentApp({
                 chatTarget.kind === 'history' ? chatTarget.snapshot.conversationId : undefined
               }
               onOpen={(snapshot) => {
-                setChatTarget({ kind: 'history', snapshot });
+                navigateChatTarget({ kind: 'history', snapshot });
                 show('chat');
               }}
               onNewSidechat={(draft) => {
-                setChatTarget({ kind: 'new-sidechat', ...draft });
+                navigateChatTarget({ kind: 'new-sidechat', ...draft });
                 show('chat');
               }}
               onArchived={(id) => {

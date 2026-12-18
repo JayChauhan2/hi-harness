@@ -112,3 +112,176 @@ test('fuseHybridConversationHits merges local title, BM25 recent messages, and v
     true,
   );
 });
+
+test('changing query from A to B ignores stale remote hits from query A before B resolves', () => {
+  const ctx = {
+    agentName: 'Hi',
+    goals: [],
+    sidechats: [
+      {
+        conversationId: 'alpha-chat',
+        title: 'Alpha rollout',
+        profileId: 'codex',
+        folderId: null,
+        archived: false,
+        createdAt: '2026-12-17T08:00:00Z',
+      },
+      {
+        conversationId: 'beta-chat',
+        title: 'Beta deployment',
+        profileId: 'codex',
+        folderId: null,
+        archived: false,
+        createdAt: '2026-12-17T09:00:00Z',
+      },
+    ],
+  };
+
+  // Remote results still belong to query 'alpha', while user already replaced input with 'beta'.
+  const remoteState = {
+    query: 'alpha',
+    items: [
+      {
+        memoryId: 'm-alpha',
+        type: null,
+        revision: 1,
+        chunkId: 'c-alpha',
+        content: 'Alpha rollout details',
+        headingPath: [],
+        source: { kind: 'conversation', id: 's-alpha', conversationId: 'alpha-chat' },
+        sourceSpan: { start: 0, end: 21 },
+        matchedBy: ['vector'],
+        rankScore: 0.99,
+      },
+    ],
+  };
+
+  const currentQuery = 'beta';
+  const local = buildLocalConversationHits(currentQuery, ctx);
+  const matchedMemory = remoteState.query === currentQuery ? remoteState.items : [];
+  const fused = fuseHybridConversationHits(local, [], matchedMemory, ctx);
+  assert.equal(fused.length, 1);
+  assert.equal(fused[0].conversationId, 'beta-chat');
+});
+
+test('NewSidechatPage reuses clientConversationId and clientMessageId on unconfirmed retry', async () => {
+  const source = readFileSync(
+    new URL('../src/renderer/pages/chat/new-sidechat-page.tsx', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  });
+
+  const slots = [];
+  let cursor = 0;
+  const hooks = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
+      return [
+        slots[i],
+        (v) => {
+          slots[i] = typeof v === 'function' ? v(slots[i]) : v;
+        },
+      ];
+    },
+    useRef(initial) {
+      const i = cursor++;
+      return (slots[i] ??= { current: initial });
+    },
+    useMemo: (fn) => fn(),
+    useEffect() {},
+  };
+  const jsx = (type, props) => ({ type, props: props ?? {} });
+  const exp = {};
+  new Function('require', 'exports', outputText)((id) => {
+    if (id === 'react') return hooks;
+    if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
+    if (id.endsWith('locale.js')) return { t: (k) => k };
+    if (id.endsWith('model-favorites.js')) return { useModelFavorites: () => ({}) };
+    if (id.endsWith('use-runtime-catalogs.js'))
+      return {
+        useRuntimeCatalogs: () => ({
+          profiles: [{ profileId: 'codex', kind: 'codex', hostId: '', availability: 'ready' }],
+          catalogs: new Map(),
+          loadSelectableProfiles() {},
+          ensureCatalog() {},
+        }),
+      };
+    return new Proxy({}, { get: (_t, k) => k });
+  }, exp);
+
+  const drafts = [];
+  const sends = [];
+  let failFirstSend = true;
+  const created = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = new EventTarget();
+
+  try {
+    const render = () => {
+      cursor = 0;
+      let textarea;
+      let form;
+      const walk = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (node.type === 'textarea') textarea = node.props;
+        if (node.type === 'form') form = node.props;
+        walk(node.props?.children);
+      };
+      walk(
+        exp.NewSidechatPage({
+          client: {
+            async createHistoryDraft(profileId, clientConversationId) {
+              drafts.push({ profileId, clientConversationId });
+              return { conversationId: 'conv-1', profileId, messages: [] };
+            },
+            async manageSidechats() {},
+            async send(conversationId, text, clientMessageId) {
+              sends.push({ conversationId, text, clientMessageId });
+              if (failFirstSend) {
+                failFirstSend = false;
+                throw new Error('receipt_lost');
+              }
+            },
+          },
+          scopeKey: 'local',
+          agentName: 'Hi',
+          sources: [{ kind: 'codex', profileId: 'codex' }],
+          harnessRevision: 0,
+          modelSettingsRevision: 0,
+          onCreated: (snap) => created.push(snap),
+          onClearProject() {},
+          onOpenSettings() {},
+        }),
+      );
+      return { textarea, form };
+    };
+
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+    render().textarea.onChange({ target: { value: 'Investigate startup latency' } });
+    render().form.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(created.length, 0);
+    assert.equal(drafts.length, 1);
+    assert.equal(sends.length, 1);
+
+    // Retry the same submission: both IDs must be reused verbatim.
+    render().form.onSubmit({ preventDefault() {} });
+    await flush();
+    assert.equal(created.length, 1);
+    assert.equal(drafts.length, 2);
+    assert.equal(sends.length, 2);
+    assert.equal(drafts[1].clientConversationId, drafts[0].clientConversationId);
+    assert.equal(sends[1].clientMessageId, sends[0].clientMessageId);
+  } finally {
+    globalThis.window = prevWindow;
+  }
+});

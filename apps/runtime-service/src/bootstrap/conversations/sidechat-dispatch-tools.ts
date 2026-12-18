@@ -53,6 +53,15 @@ export interface SidechatDispatchDeps {
   }>;
 }
 
+const TERMINAL_WORKER_STATUSES = new Set([
+  'idle',
+  'completed',
+  'succeeded',
+  'failed',
+  'cancelled',
+  'error',
+]);
+
 const dispatchInput = z.strictObject({
   harness: z.enum(runtimeKinds).optional().describe('Preferred worker harness. Defaults to Codex.'),
   title: z.string().trim().min(1).max(120).describe('Short title for the Sidechat sidebar.'),
@@ -180,11 +189,7 @@ export function createSidechatDispatchToolService(deps: SidechatDispatchDeps): T
               scheduleNext();
               return;
             }
-            if (
-              snap.status === 'queued' ||
-              snap.status === 'starting' ||
-              snap.status === 'running'
-            ) {
+            if (!TERMINAL_WORKER_STATUSES.has(snap.status)) {
               scheduleNext();
               return;
             }
