@@ -3911,7 +3911,7 @@ export const en = {
   'desktop.newSidechat.heroInProject': 'In {projectName}, what should {agentName} help with?',
   'desktop.newSidechat.withoutProject': 'or start without a project',
   'desktop.newSidechat.placeholder': 'Message {agentName}…',
-  'desktop.search.openMain': 'Open main chat ({agentName})',
+  'desktop.search.openMain': 'Open Main Chat ({agentName})',
   'desktop.search.scopeAll': 'All',
   'desktop.search.scopeSidechat': 'Side chats',
   'desktop.search.scopeGoal': 'Goals',
