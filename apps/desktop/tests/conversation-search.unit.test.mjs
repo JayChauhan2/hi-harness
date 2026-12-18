@@ -19,8 +19,12 @@ function loadSearchModule() {
   return mod.exports;
 }
 
-const { cleanSearchSnippet, buildLocalConversationHits, fuseHybridConversationHits } =
-  loadSearchModule();
+const {
+  cleanSearchSnippet,
+  buildLocalConversationHits,
+  fuseHybridConversationHits,
+  createNavigationIntentGuard,
+} = loadSearchModule();
 
 test('cleanSearchSnippet strips system prompt boilerplate instead of showing raw prompts', () => {
   assert.equal(cleanSearchSnippet('You are hi bot, the user personal assistant...'), '');
@@ -284,4 +288,230 @@ test('NewSidechatPage reuses clientConversationId and clientMessageId on unconfi
   } finally {
     globalThis.window = prevWindow;
   }
+});
+
+test('ConversationSearchPalette pressing Enter after changing query A to B ignores stale A remote hits before B resolves', async () => {
+  const source = readFileSync(
+    new URL('../src/renderer/pages/chat/conversation-search-palette.tsx', import.meta.url),
+    'utf8',
+  );
+  const { outputText } = ts.transpileModule(source, {
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX,
+    },
+  });
+
+  const slots = [];
+  const effectDeps = [];
+  let cursor = 0;
+  let effectCursor = 0;
+  let pendingEffects = [];
+  const hooks = {
+    useState(initial) {
+      const i = cursor++;
+      if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
+      return [
+        slots[i],
+        (v) => {
+          slots[i] = typeof v === 'function' ? v(slots[i]) : v;
+        },
+      ];
+    },
+    useRef(initial) {
+      const i = cursor++;
+      return (slots[i] ??= { current: initial });
+    },
+    useMemo: (fn) => fn(),
+    useEffect(fn, deps) {
+      const i = effectCursor++;
+      const prev = effectDeps[i];
+      const changed = !prev || !deps || deps.some((d, idx) => !Object.is(d, prev[idx]));
+      if (changed) {
+        effectDeps[i] = deps;
+        pendingEffects.push(fn);
+      }
+    },
+  };
+
+  let resolveBetaRecall;
+  const searchModule = loadSearchModule();
+  const jsx = (type, props) => ({ type, props: props ?? {} });
+  const exp = {};
+  new Function('require', 'exports', outputText)((id) => {
+    if (id === 'react') return hooks;
+    if (id === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
+    if (id === 'react-dom') return { createPortal: (node) => node };
+    if (id.endsWith('locale.js')) return { t: (k) => k, useDesktopLanguage: () => 'en-US' };
+    if (id.endsWith('conversation-search.js')) return searchModule;
+    if (id.endsWith('chat-timeline.js')) return { sidechatDisplayTitle: (s) => s.title || '' };
+    if (id.endsWith('harness-settings.js')) return { runtimeIcons: {} };
+    if (id.endsWith('chat-client.js'))
+      return {
+        memoryClient: {
+          async recallRecentMessages({ query }) {
+            if (query === 'alpha') {
+              return {
+                items: [
+                  {
+                    conversation: {
+                      sourceKind: 'agent-main',
+                      connectionId: 'main',
+                      conversationId: 'alpha-chat',
+                    },
+                    content: 'Alpha rollout details',
+                    occurredAt: '2026-12-17T08:00:00Z',
+                  },
+                ],
+              };
+            }
+            return await new Promise((resolve) => {
+              resolveBetaRecall = () => resolve({ items: [] });
+            });
+          },
+          async recall({ query }) {
+            if (query === 'alpha') {
+              return {
+                items: [
+                  {
+                    memoryId: 'm-alpha',
+                    type: null,
+                    revision: 1,
+                    chunkId: 'c-alpha',
+                    content: 'Alpha rollout details',
+                    headingPath: [],
+                    source: { kind: 'conversation', id: 's-alpha', conversationId: 'alpha-chat' },
+                    sourceSpan: { start: 0, end: 21 },
+                    matchedBy: ['vector'],
+                    rankScore: 0.99,
+                  },
+                ],
+              };
+            }
+            return await new Promise(() => {});
+          },
+        },
+      };
+    return new Proxy({}, { get: (_t, k) => k });
+  }, exp);
+
+  const timers = [];
+  const prevSetTimeout = globalThis.setTimeout;
+  const prevClearTimeout = globalThis.clearTimeout;
+  const prevDocument = globalThis.document;
+  globalThis.document = { body: {} };
+  globalThis.setTimeout = (fn) => {
+    timers.push(fn);
+    return timers.length;
+  };
+  globalThis.clearTimeout = () => {};
+
+  const opened = [];
+  const sidechatClient = {
+    async sidechats() {
+      return {
+        folders: [],
+        sources: [],
+        sessions: [
+          {
+            conversationId: 'alpha-chat',
+            title: 'Alpha rollout',
+            profileId: 'codex',
+            folderId: null,
+            archived: false,
+            createdAt: '2026-12-17T08:00:00Z',
+          },
+          {
+            conversationId: 'beta-chat',
+            title: 'Beta deployment',
+            profileId: 'codex',
+            folderId: null,
+            archived: false,
+            createdAt: '2026-12-17T09:00:00Z',
+          },
+        ],
+      };
+    },
+  };
+
+  try {
+    const flush = () => new Promise((resolve) => setImmediate(resolve));
+    const render = () => {
+      cursor = 0;
+      effectCursor = 0;
+      pendingEffects = [];
+      let input;
+      let onKeyDown;
+      const walk = (node) => {
+        if (!node || typeof node !== 'object') return;
+        if (Array.isArray(node)) return node.forEach(walk);
+        if (node.type === 'input') input = node.props;
+        if (typeof node.props?.onKeyDown === 'function') onKeyDown = node.props.onKeyDown;
+        walk(node.props?.children);
+      };
+      walk(
+        exp.ConversationSearchPalette({
+          open: true,
+          onClose() {},
+          client: sidechatClient,
+          agentName: 'Hi',
+          goals: [],
+          onOpenMain() {},
+          onOpenGoal() {},
+          onOpenSidechat: (id) => opened.push(id),
+          onNewSidechat() {},
+        }),
+      );
+      for (const fn of pendingEffects) fn();
+      return { input, onKeyDown };
+    };
+
+    // Mount & load sidechat workspace
+    render();
+    await flush();
+
+    // Type query A ('alpha') and let its remote search resolve
+    render().input.onChange({ target: { value: 'alpha' } });
+    render();
+    timers.pop()?.();
+    await flush();
+
+    // Replace query with B ('beta') and press Enter BEFORE B's delayed response arrives
+    render().input.onChange({ target: { value: 'beta' } });
+    const afterB = render();
+    afterB.onKeyDown({ key: 'Enter', nativeEvent: { isComposing: false }, preventDefault() {} });
+
+    assert.deepEqual(opened, ['beta-chat']);
+    resolveBetaRecall?.();
+  } finally {
+    globalThis.setTimeout = prevSetTimeout;
+    globalThis.clearTimeout = prevClearTimeout;
+    globalThis.document = prevDocument;
+  }
+});
+
+test('navigation intent guard discards delayed open of A after B is selected', async () => {
+  const guard = createNavigationIntentGuard();
+  let active = 'main';
+  let resolveA;
+  const openA = guard.openLatest(
+    () =>
+      new Promise((resolve) => {
+        resolveA = () => resolve('sidechat-A');
+      }),
+    (target) => {
+      active = target;
+    },
+  );
+
+  // User picks B while A is still loading
+  guard.advance();
+  active = 'sidechat-B';
+
+  // Delayed lookup for A finishes afterwards
+  resolveA();
+  const applied = await openA;
+  assert.equal(applied, false);
+  assert.equal(active, 'sidechat-B');
 });

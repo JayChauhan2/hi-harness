@@ -26,6 +26,7 @@ import { useLaunchContent } from './launch-content.js';
 import { Sidechats } from '../pages/chat/sidechats.js';
 import { NewSidechatPage } from '../pages/chat/new-sidechat-page.js';
 import { ConversationSearchPalette } from '../pages/chat/conversation-search-palette.js';
+import { createNavigationIntentGuard } from '../pages/chat/conversation-search.js';
 import { UiTooltip } from '../ui/ui-tooltip.js';
 import {
   SettingsDialog,
@@ -1374,9 +1375,9 @@ function PersonalAgentApp({
   }, []);
   const [mainChatOpened, setMainChatOpened] = useState(page === 'chat');
   const [chatTarget, setChatTarget] = useState<ChatTarget>({ kind: 'main' });
-  const navigationSeq = useRef(0);
+  const navigationGuard = useRef(createNavigationIntentGuard());
   const navigateChatTarget = (target: ChatTarget) => {
-    navigationSeq.current += 1;
+    navigationGuard.current.advance();
     setChatTarget(target);
   };
   useEffect(() => {
@@ -1546,7 +1547,7 @@ function PersonalAgentApp({
           return { text: message, submitId, contextText };
         });
       }
-      setChatTarget({ kind: 'main' });
+      navigateChatTarget({ kind: 'main' });
       setMainChatOpened(true);
     }
     show(next);
@@ -1734,7 +1735,7 @@ function PersonalAgentApp({
     );
   }
   function openGoalChat(goal: Pick<GoalSummary, 'goalId' | 'title'>, request = '') {
-    setChatTarget({ kind: 'goal', goalId: goal.goalId, title: goal.title });
+    navigateChatTarget({ kind: 'goal', goalId: goal.goalId, title: goal.title });
     if (request) setAdditions((pending) => [...pending, { goalId: goal.goalId, text: request }]);
     show('chat');
   }
@@ -1810,7 +1811,7 @@ function PersonalAgentApp({
                 active.kind !== 'history' ||
                 active.snapshot.conversationId !== snapshot.conversationId
               )
-                setChatTarget({ kind: 'history', snapshot });
+                navigateChatTarget({ kind: 'history', snapshot });
               show('chat');
             } else if (snapshot.goalId) {
               if (active.kind === 'goal' && active.goalId === snapshot.goalId) show('chat');
@@ -1836,7 +1837,7 @@ function PersonalAgentApp({
               active.kind !== 'history' ||
               active.snapshot.conversationId !== snapshot.conversationId
             )
-              setChatTarget({ kind: 'history', snapshot });
+              navigateChatTarget({ kind: 'history', snapshot });
             show('chat');
             focus();
           })
@@ -2063,12 +2064,14 @@ function PersonalAgentApp({
           show('chat');
         }}
         onOpenSidechat={async (conversationId) => {
-          const seq = ++navigationSeq.current;
           try {
-            const snapshot = await client.get(conversationId);
-            if (seq !== navigationSeq.current) return;
-            setChatTarget({ kind: 'history', snapshot });
-            show('chat');
+            await navigationGuard.current.openLatest(
+              () => client.get(conversationId),
+              (snapshot) => {
+                setChatTarget({ kind: 'history', snapshot });
+                show('chat');
+              },
+            );
           } catch {
             // ignore open failure
           }
@@ -2089,7 +2092,7 @@ function PersonalAgentApp({
           harnessRevision={harnessRevision}
           modelSettingsRevision={modelSettingsRevision}
           onCreated={(snapshot) => {
-            setChatTarget({ kind: 'history', snapshot });
+            navigateChatTarget({ kind: 'history', snapshot });
             show('chat');
           }}
           onClearProject={() =>
@@ -2410,7 +2413,7 @@ function PersonalAgentApp({
               }}
               onArchived={(id) => {
                 if (chatTarget.kind === 'history' && chatTarget.snapshot.conversationId === id)
-                  setChatTarget({ kind: 'main' });
+                  navigateChatTarget({ kind: 'main' });
               }}
             >
               <button

@@ -262,3 +262,32 @@ export function fuseHybridConversationHits(
 
   return [...byKey.values()].sort((a, b) => b.score - a.score);
 }
+
+export interface NavigationIntentGuard {
+  /** Advance the latest navigation intent token (e.g. when selecting any destination). */
+  advance(): number;
+  /** True only while `token` still matches the most recent navigation intent. */
+  isCurrent(token: number): boolean;
+  /** Resolve an async lookup and apply its result only if no newer navigation happened. */
+  openLatest<T>(load: () => Promise<T>, apply: (value: T) => void): Promise<boolean>;
+}
+
+export function createNavigationIntentGuard(): NavigationIntentGuard {
+  let seq = 0;
+  return {
+    advance() {
+      seq += 1;
+      return seq;
+    },
+    isCurrent(token: number) {
+      return token === seq;
+    },
+    async openLatest<T>(load: () => Promise<T>, apply: (value: T) => void): Promise<boolean> {
+      const token = ++seq;
+      const value = await load();
+      if (token !== seq) return false;
+      apply(value);
+      return true;
+    },
+  };
+}
