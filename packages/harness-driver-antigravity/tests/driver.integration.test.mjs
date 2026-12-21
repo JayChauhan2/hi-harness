@@ -834,7 +834,7 @@ test('Antigravity includes cachedReadTokens in total inputTokens for usage updat
     model: { id: 'gemini-4-neon-high' },
     permission: 'full',
   });
-  const handle = await harness.start(session.id, 'CACHED_USAGE');
+  const handle = harness.startRun(session.id, 'CACHED_USAGE');
   const usages = [];
   for await (const event of handle.events()) {
     if (event.type === 'usage.updated') usages.push(event.usage);
