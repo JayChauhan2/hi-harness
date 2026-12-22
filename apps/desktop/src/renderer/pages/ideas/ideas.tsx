@@ -16,6 +16,7 @@ import { CreateGoalDialog } from '../goals/goal-page.js';
 import { client } from '../../host/chat-client.js';
 import { Drawer, Icon, IconButton, type IconName } from '../../ui/components.js';
 import { TopicIcon, isTopicIconKind } from '../../ui/topic-icon.js';
+import { IdeaPreview, type IdeaActions } from './idea-preview.js';
 import '../chat/followups.css';
 
 // 优化既有点子图标的展示语义，沿用已发布的插件图标字段。
@@ -120,7 +121,7 @@ export function IdeaChoice({
     <button
       type="button"
       className={inspiration ? 'idea-row' : 'idea-row tab-card'}
-      aria-haspopup={ideaOpensDialog(idea) ? 'dialog' : undefined}
+      aria-haspopup={!inspiration || ideaOpensDialog(idea) ? 'dialog' : undefined}
       aria-busy={busy || undefined}
       data-busy={busy ? 'true' : undefined}
       disabled={busy}
@@ -156,7 +157,9 @@ export function IdeaDialog({
   agentName,
   onClose,
   onCompose,
+  direct,
 }: {
+  direct?: IdeaActions | undefined;
   idea: IdeaView;
   agentName?: string;
   onClose(): void;
@@ -169,7 +172,14 @@ export function IdeaDialog({
   const [schedule, setSchedule] = useState(() => t('desktop.ideas.reviewScheduleDefault'));
   const [reviewLanguage, setReviewLanguage] = useState('en');
   const [notificationLanguage, setNotificationLanguage] = useState('zh-CN');
-  const error = failed ? t('desktop.ideas.draftUnavailable') : '';
+  const [fields, setFields] = useState<JsonValue>();
+  const [uncertain, setUncertain] = useState(false);
+  const creating = useRef(false);
+  const error = uncertain
+    ? t('desktop.ideas.checkCreated')
+    : failed
+      ? t('desktop.ideas.draftUnavailable')
+      : '';
   const preparation = useRef(0);
   useEffect(
     () => () => {
@@ -178,7 +188,26 @@ export function IdeaDialog({
     [],
   );
   const requestId = useRef(crypto.randomUUID());
+  async function create(title: string, description: string) {
+    if (!direct || creating.current) return;
+    creating.current = true;
+    const request = ++preparation.current;
+    setPreparing(true);
+    try {
+      const created = await client.followGoal({ title, description, rules: [] });
+      if (request === preparation.current) direct.onCreated(created);
+    } catch {
+      if (request === preparation.current) {
+        setUncertain(true);
+        setPreparing(false);
+      }
+    }
+  }
   async function start(selection: JsonValue = {}) {
+    if (direct) {
+      setFields(selection);
+      return;
+    }
     if (preparing) return;
     const request = ++preparation.current;
     setPreparing(true);
@@ -198,14 +227,31 @@ export function IdeaDialog({
   if (idea.form === 'goal')
     return (
       <CreateGoalDialog
-        onClose={onClose}
-        preparing={preparing}
+        onClose={() => {
+          if (!preparing) onClose();
+        }}
+        preparing={preparing || uncertain}
         error={error}
-        onCompose={(goalTitle, goalDescription) =>
-          void start({ title: goalTitle, description: goalDescription })
-        }
+        submitLabel={direct ? t('desktop.goal.create') : undefined}
+        onCompose={(goalTitle, goalDescription) => {
+          if (direct) void create(goalTitle, goalDescription);
+          else void start({ title: goalTitle, description: goalDescription });
+        }}
       />
     );
+  if (direct && (!idea.form || fields)) {
+    return (
+      <IdeaPreview
+        idea={idea}
+        title={title}
+        description={description}
+        selection={fields}
+        actions={direct}
+        onClose={onClose}
+        onBack={fields ? () => setFields(undefined) : undefined}
+      />
+    );
+  }
   if (idea.form === 'github-pr-review') {
     const repositoryValid = githubRepositorySchema.safeParse(repository).success;
     const valid = repositoryValid && ideaScheduleSchema.safeParse(schedule).success;
@@ -293,6 +339,8 @@ export function IdeaDialog({
             <button type="submit" className="pill primary" disabled={preparing || !valid}>
               {preparing ? (
                 <LoadingLabel>{t('desktop.ideas.preparingDraft')}</LoadingLabel>
+              ) : direct ? (
+                t('desktop.ideas.previewMessage')
               ) : (
                 t('desktop.goal.reviewInMainChat')
               )}

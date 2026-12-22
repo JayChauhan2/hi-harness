@@ -340,11 +340,13 @@ export function CreateGoalDialog({
   onClose,
   preparing,
   error,
+  submitLabel,
   onCompose,
 }: {
   onClose(): void;
   preparing: boolean;
   error: string;
+  submitLabel?: string | undefined;
   onCompose(title: string, description: string): void;
 }) {
   const [title, setTitle] = useState('');
@@ -393,7 +395,7 @@ export function CreateGoalDialog({
             className="pill primary"
             disabled={preparing || !title.trim() || !description.trim()}
           >
-            {t('desktop.goal.reviewInMainChat')}
+            {submitLabel ?? t('desktop.goal.reviewInMainChat')}
           </button>
         </footer>
       </form>

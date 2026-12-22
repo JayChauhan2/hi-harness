@@ -183,3 +183,29 @@
   outline: none;
   box-shadow: var(--hh-focus-ring);
 }
+
+dialog.drawer.content-dialog.idea-preview[open] {
+  width: min(520px, var(--hh-dialog-available-width));
+  height: fit-content;
+}
+
+.idea-preview > .detail-panel {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--hh-dialog-available-height);
+  overflow: hidden;
+}
+
+.idea-preview-body {
+  min-height: 0;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+.idea-preview .detail-head,
+.idea-preview .idea-detail-actions {
+  flex: none;
+}
