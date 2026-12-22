@@ -721,7 +721,10 @@ export function ConnectionsPanel({
   async function connect(item: ChannelConnectionView) {
     setSelectedId(item.connectionId);
     setError('');
-    if (manager(item.pluginId)) {
+    if (
+      manager(item.pluginId) ||
+      (item.presentation.setupBeforeConnect && item.connectionId !== selectedId)
+    ) {
       authorization.clearError();
       return;
     }
@@ -1088,6 +1091,14 @@ export function ConnectionsPanel({
         >
           {connectButton(item)}
         </ConnectionState>
+      );
+    if (app.setupBeforeConnect && !signedIn(item) && !hasSetupTab && !management)
+      return (
+        <ConnectionState
+          app={app}
+          title={app.name}
+          description={t('settings.pluginUi.pluginUiIsUnavailableReconnecting')}
+        />
       );
     if (selectedError && !hasSetupTab)
       return (
@@ -1494,7 +1505,7 @@ export function ConnectionsPanel({
                       {...(hasSetupTab && { beforeSubmit })}
                       notice={
                         selectedError && (
-                          <FeedbackToast tone="danger" placement="top">
+                          <FeedbackToast blocking placement="top">
                             {selectedError}
                           </FeedbackToast>
                         )
