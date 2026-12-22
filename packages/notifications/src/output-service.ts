@@ -136,6 +136,7 @@ const hostReasons = new Set([
   'goal_inactive',
   'item_not_found',
   'task_resolved',
+  'human_task_created',
   'human_task_proposal',
   'item_muted',
   'interactive_output_requires_user_request',
@@ -1047,15 +1048,21 @@ export function createOutputService(deps: OutputDependencies): OutputService {
     const recovering = r.deliveries.some(
       (d) => d.channelId === 'conversation' && d.state === 'unknown_outcome',
     );
-    const proposal =
-      r.input.content.type === 'text' && r.input.content.purpose === 'human_task_proposal';
+    const taskNoticePurpose =
+      r.input.content.type === 'text' &&
+      (r.input.content.purpose === 'human_task_created' ||
+        r.input.content.purpose === 'human_task_proposal')
+        ? r.input.content.purpose
+        : undefined;
     const latest =
-      !proposal && !r.direct && !recovering ? await snapshot(context, r, facts) : undefined;
+      !taskNoticePurpose && !r.direct && !recovering
+        ? await snapshot(context, r, facts)
+        : undefined;
     if (!r.decision || (latest && latest.stamp.messageVersion !== r.context?.messageVersion)) {
-      if (proposal)
+      if (taskNoticePurpose)
         r = await update(context, id, (v) => {
           v.decision = 'inapp';
-          v.reason = 'human_task_proposal';
+          v.reason = taskNoticePurpose;
         });
       else if (r.direct)
         r = await update(context, id, (v) => {
@@ -1365,7 +1372,7 @@ export function createOutputService(deps: OutputDependencies): OutputService {
       }
       delete v.nextReviewAt;
       if (receipt.state === 'failed') delete v.reservedAt;
-      if (receipt.messageId && !proposal && (v.direct || v.decision === 'now'))
+      if (receipt.messageId && !taskNoticePurpose && (v.direct || v.decision === 'now'))
         v.deliveries.push({
           channelId: 'desktop',
           deliveryId: hash([id, 'desktop']),

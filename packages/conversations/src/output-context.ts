@@ -15,7 +15,8 @@ function visible(m: MessageView, query: OutputMessageQuery) {
       (m.role === 'user' && !m.origin) ||
       !!m.cardResponse ||
       !!m.sourceRef?.startsWith('speak:') ||
-      !!m.sourceRef?.startsWith('goal:'))
+      !!m.sourceRef?.startsWith('goal:') ||
+      !!m.sourceRef?.startsWith('task-created:'))
   );
 }
 function runId(m: MessageView) {
@@ -67,7 +68,22 @@ export async function rowOutputMessages(
       eventDecision: true,
       limit: 13,
     });
-    const selected = recent.filter((m) => visible(m, query)).slice(-12);
+    const taskNotices = await state.messages({
+      conversationId,
+      latest: true,
+      sourceRefPrefix: 'task-created:',
+      excludeTranscriptOnly: true,
+      limit: 13,
+    });
+    const seen = new Set<string>();
+    const selected = [...recent, ...taskNotices]
+      .sort((a, b) => a.seq - b.seq)
+      .filter((m) => {
+        if (seen.has(m.messageId)) return false;
+        seen.add(m.messageId);
+        return visible(m, query);
+      })
+      .slice(-12);
     for (const id of refs) {
       if (selected.some((m) => m.messageId === id)) continue;
       const original = await state.message(conversationId, id);

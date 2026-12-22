@@ -198,6 +198,7 @@ export type ConversationRowQuery =
       latest?: boolean;
       limit?: number;
       sourceRef?: string;
+      sourceRefPrefix?: string;
       originRunId?: string;
       steeringRunId?: string;
       requestRunId?: string;

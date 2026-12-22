@@ -4,7 +4,7 @@ import { createGoalTaskService, type GoalTaskService } from '@hi-harness/goals';
 import { createDesktopGoals } from './goals/desktop-goals.js';
 import { selectedHarnesses } from '@hi-harness/harness-adapter';
 import { createHarnessRuntime, runHarnessInference } from '@hi-harness/execution';
-import { renderDeviceEnvironment } from './device-environment.js';
+import { readAppDisplayLanguage, renderDeviceEnvironment } from './device-environment.js';
 import { observePreparation } from '@hi-harness/observability';
 import { createSubagentResults } from './conversations/subagent-results.js';
 import { createChatInlineImages } from './conversations/chat-inline-images.js';
@@ -52,6 +52,7 @@ import { createSidechatDispatchToolService } from './conversations/sidechat-disp
 import { modelSettingsRoutes } from './conversations/inference-model-catalog.js';
 import { bindGoalTools } from './goals/goal-tool-binding.js';
 import { withGoalContext } from './goals/goal-context.js';
+import { formatHumanTaskCreatedNotice } from './goals/human-task-notice.js';
 import { withGoalWorkspace } from './goals/goal-workspace.js';
 import { compileConversationContext, readCommunicationLanguage } from '@hi-harness/context';
 import { resolveConfigPath, resolveCommand } from '../config-paths.js';
@@ -604,6 +605,23 @@ export async function assembleRuntime(
           onGoalCreated,
           ...(integration?.onGoalChanged ? { onGoalChanged: integration.onGoalChanged } : {}),
           ...(integration?.onTaskChanged ? { onTaskChanged: integration.onTaskChanged } : {}),
+          async onHumanTaskCreated(request, { task, owner }) {
+            const main = await bundle.conversations.main(request);
+            const goal =
+              'goalId' in owner ? await storage.goals.get(request.scope, owner.goalId) : null;
+            const goalTitle =
+              goal && goal.ownerPrincipalId === request.principalId ? goal.title : undefined;
+            const locale = integration?.deviceEnvironmentFile
+              ? await readAppDisplayLanguage(integration.deviceEnvironmentFile)
+              : 'en';
+            const key = `task-created:${task.taskId}`;
+            await bundle.conversations.appendExternalMessage(request, {
+              conversationId: main.conversationId,
+              messageKey: key,
+              sourceRef: key,
+              text: formatHumanTaskCreatedNotice({ task, goalTitle, locale }),
+            });
+          },
           ...(integration?.memoryEvidence
             ? { issuedEvidence: integration.memoryEvidence.has }
             : {}),
@@ -823,9 +841,9 @@ export async function assembleRuntime(
         .render({ id, version, variables: {}, requestOutputAvailable })
         .then((value) => value.text);
     const [system, main, goal, goals, artifacts] = await Promise.all([
-      render('conversation.system', '1.28.0'),
-      render('conversation.main-rules', '1.23.0'),
-      render('conversation.goal-rules', '1.22.0'),
+      render('conversation.system', '1.29.0'),
+      render('conversation.main-rules', '1.24.0'),
+      render('conversation.goal-rules', '1.23.0'),
       integration?.registry?.policy('hh-goals')?.enabled === false
         ? ''
         : render('runtime.goals', '1.22.4'),

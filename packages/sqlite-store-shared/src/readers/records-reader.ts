@@ -75,6 +75,13 @@ function eventTargetKey(target: { type: string; id: string }): string {
   return JSON.stringify([target.type, target.id]);
 }
 
+function prefixUpperBound(prefix: string): string | undefined {
+  if (!prefix) return undefined;
+  const last = prefix.charCodeAt(prefix.length - 1);
+  if ((last >= 0xd800 && last <= 0xdfff) || last >= 0xffff) return undefined;
+  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
+}
+
 function queryConversationRows(
   db: DatabaseSync,
   table: string,
@@ -195,6 +202,23 @@ function queryConversationRows(
       }
       if (query.sourceRef !== undefined) {
         add("json_extract(value,'$.sourceRef')=?", query.sourceRef);
+        index = 'records_chat_message_source';
+      } else if (query.sourceRefPrefix !== undefined) {
+        const upper = prefixUpperBound(query.sourceRefPrefix);
+        add("json_extract(value,'$.sourceRef') IS NOT NULL");
+        if (upper !== undefined) {
+          add(
+            "json_extract(value,'$.sourceRef')>=? AND json_extract(value,'$.sourceRef')<?",
+            query.sourceRefPrefix,
+            upper,
+          );
+        } else {
+          add(
+            "substr(json_extract(value,'$.sourceRef'),1,?)=?",
+            query.sourceRefPrefix.length,
+            query.sourceRefPrefix,
+          );
+        }
         index = 'records_chat_message_source';
       }
       if (query.steeringRunId !== undefined) {
