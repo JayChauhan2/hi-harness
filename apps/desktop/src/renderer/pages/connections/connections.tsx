@@ -496,6 +496,7 @@ export function ConnectionsPanel({
   const [createdNotice, setCreatedNotice] = useState(false);
   const [marketOpen, setMarketOpen] = useState(false);
   const dialogVersion = useRef(0);
+  const beforeSubmit = useRef<(() => Promise<void>) | undefined>(undefined);
   const [marketApp, setMarketApp] = useState<ChannelApplication>();
   const [webhookForm, setWebhookForm] = useState<{
     app: ChannelApplication;
@@ -648,6 +649,8 @@ export function ConnectionsPanel({
     plugins,
     desktopLanguage(),
   );
+  const hasSetupTab =
+    selected?.presentation.setupBeforeConnect && detailTabs.items.some((item) => item.plugin);
   const picker = notificationSourcePicker();
   const windowsDevice = (item: ChannelConnectionView) => item.pluginId === picker?.pluginId;
   const localDevice = (item: ChannelConnectionView) =>
@@ -729,7 +732,21 @@ export function ConnectionsPanel({
         return;
       }
     }
-    await authorization.begin(item);
+    const submit = item.connectionId === selectedId && beforeSubmit.current;
+    if (!submit) return authorization.begin(item);
+    const version = dialogVersion.current;
+    await authorization.begin(item, undefined, async () => {
+      setBusy(true);
+      try {
+        await submit();
+        return version === dialogVersion.current && submit === beforeSubmit.current;
+      } catch {
+        // The plugin reports validation errors in its form.
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    });
   }
   async function confirmRevoke(item: ChannelConnectionView) {
     const version = dialogVersion.current;
@@ -1072,7 +1089,7 @@ export function ConnectionsPanel({
           {connectButton(item)}
         </ConnectionState>
       );
-    if (selectedError)
+    if (selectedError && !hasSetupTab)
       return (
         <ConnectionState
           app={app}
@@ -1474,6 +1491,14 @@ export function ConnectionsPanel({
                     <PluginTabs
                       key={selected.connectionId}
                       {...detailTabs}
+                      {...(hasSetupTab && { beforeSubmit })}
+                      notice={
+                        selectedError && (
+                          <FeedbackToast tone="danger" placement="top">
+                            {selectedError}
+                          </FeedbackToast>
+                        )
+                      }
                       {...(connectedApp
                         ? {
                             items: detailTabs.items.filter((item) => item.id === 'core.connection'),
