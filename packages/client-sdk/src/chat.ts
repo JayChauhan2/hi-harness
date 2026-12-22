@@ -649,6 +649,7 @@ export function createChatClient(transport: ChatTransport, options?: { includeEv
       return request<Page<GoalUpdate>>('/v1/goal-updates' + (search ? '?' + search : ''));
     },
     goalUpdatesFeedV2: (options?: {
+      goalId?: string;
       cursor?: string;
       timezone?: string;
       days?: number;
@@ -657,6 +658,7 @@ export function createChatClient(transport: ChatTransport, options?: { includeEv
     }) => {
       const query = new URLSearchParams();
       if (options?.cursor) query.set('cursor', options.cursor);
+      if (options?.goalId !== undefined) query.set('goalId', options.goalId);
       if (options?.timezone) query.set('tz', options.timezone);
       if (options?.days !== undefined) query.set('days', String(options.days));
       if (options?.limit !== undefined) query.set('limit', String(options.limit));
@@ -979,11 +981,26 @@ export function createChatClient(transport: ChatTransport, options?: { includeEv
         '/v1/goals?limit=' + limit + (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
       ),
     followGoal: (input: FollowGoalInput) => request<Goal>('/v1/goals', 'POST', input),
+    editGoal: (
+      goalId: string,
+      details: Pick<Goal, 'title' | 'description' | 'rules'>,
+      expectedRevision: number,
+    ) =>
+      request<GoalEditResult<Goal>>(goalPath(goalId) + '/edit', 'POST', {
+        title: details.title,
+        description: details.description,
+        rules: details.rules,
+        expectedRevision,
+      }),
     setGoalState: (
       goalId: string,
       state: 'active' | 'paused' | 'cancelled',
       expectedRevision: number,
-    ) => request<Goal>(goalPath(goalId) + '/state', 'POST', { state, expectedRevision }),
+    ) =>
+      request<GoalEditResult<Goal>>(goalPath(goalId) + '/state', 'POST', {
+        state,
+        expectedRevision,
+      }),
     addGoalRule: (goalId: string, text: string, expectedRevision: number) =>
       request<GoalEditResult<Goal>>(goalPath(goalId) + '/rules', 'POST', {
         append: true,
@@ -1031,11 +1048,40 @@ export function createChatClient(transport: ChatTransport, options?: { includeEv
         text,
         expectedRevision,
       }),
+    goalScheduleRuns: (scheduleId: string, cursor?: string) =>
+      request<Page<import('@hi-harness/contracts').GoalScheduleRun>>(
+        '/v1/schedules/' +
+          encodeURIComponent(scheduleId) +
+          '/runs' +
+          (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''),
+      ),
     schedules: (cursor?: string, goalId?: string) =>
       request<Page<Schedule>>(
         '/v1/schedules?limit=100' +
           (cursor ? '&cursor=' + encodeURIComponent(cursor) : '') +
           (goalId ? '&goalId=' + encodeURIComponent(goalId) : ''),
+      ),
+    previewGoalSchedule: (
+      id: string,
+      expectedVersion: number,
+      preview: Pick<Schedule, 'rule' | 'timezone'>,
+    ) =>
+      request<{ upcoming: string[] }>('/v1/schedules/' + encodeURIComponent(id) + '/edit', 'POST', {
+        expectedVersion,
+        preview,
+      }),
+    editGoalSchedule: (
+      id: string,
+      expectedVersion: number,
+      patch: Pick<
+        import('@hi-harness/contracts').SchedulePatch,
+        'rule' | 'instruction' | 'state' | 'timezone'
+      >,
+    ) =>
+      request<GoalEditResult<Schedule>>(
+        '/v1/schedules/' + encodeURIComponent(id) + '/edit',
+        'POST',
+        { expectedVersion, patch },
       ),
     pendingConfirmations: (cursor?: string) =>
       transport.request(
@@ -1061,13 +1107,19 @@ export function createChatClient(transport: ChatTransport, options?: { includeEv
       cursor?: string,
       limit = 100,
       filter: 'all' | 'needs_me' | 'human' | 'agent' = 'all',
-      group?: 'open' | 'done' | 'closed',
+      group?: 'open' | 'done' | 'closed' | { state: Task['state'] },
     ) =>
       request<Page<Task & { groupCount?: number }> & { version?: string }>(
         '/v1/tasks?limit=' +
           limit +
           (filter === 'needs_me' ? '&view=needs_me' : filter === 'all' ? '' : '&worker=' + filter) +
-          (group === 'open' ? '&section=unfinished' : group ? '&section=' + group : '') +
+          (typeof group === 'object'
+            ? '&state=' + group.state
+            : group === 'open'
+              ? '&section=unfinished'
+              : group
+                ? '&section=' + group
+                : '') +
           (cursor ? '&cursor=' + encodeURIComponent(cursor) : ''),
       ),
     agentTasks: (cursor?: string, limit = 100) =>
