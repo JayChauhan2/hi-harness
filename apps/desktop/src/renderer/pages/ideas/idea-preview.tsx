@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Goal, IdeaView, JsonValue } from '@hi-harness/contracts';
 import { client } from '../../host/chat-client.js';
 import { t, useDesktopLanguage } from '../../i18n/locale.js';
-import { Drawer } from '../../ui/components.js';
+import { Drawer, Icon } from '../../ui/components.js';
 import { LoadingLabel } from '../../ui/loading.js';
 import { FeedbackToast } from '../../ui/result-toast.js';
 import { sendIdea } from './idea-submission.js';
@@ -105,13 +105,20 @@ export function IdeaPreview({
       }}
       onBack={sending || uncertain ? undefined : onBack}
     >
-      <div className="idea-preview-body">
-        {body ??
-          (failed ? (
+      <div className={target ? 'idea-preview-body idea-destination' : 'idea-preview-body'}>
+        <div className="idea-message">
+          {body !== undefined ? (
+            target ? (
+              body
+            ) : (
+              body.split(/(?<=。)|(?<=\. )(?=[A-Z])/u).map((part, i) => <p key={i}>{part}</p>)
+            )
+          ) : failed ? (
             t('desktop.ideas.draftUnavailable')
           ) : (
             <LoadingLabel>{t('desktop.ideas.preparingDraft')}</LoadingLabel>
-          ))}
+          )}
+        </div>
       </div>
       {state === 'busy' && (
         <FeedbackToast placement="top" tone="danger">
@@ -143,6 +150,7 @@ export function IdeaPreview({
             onClick={() => void submit()}
           >
             {target ? t('desktop.ideas.openConnections') : t('desktop.ideas.sendMain')}
+            <Icon name="arrow" />
           </button>
         )}
       </footer>
