@@ -72,6 +72,34 @@ export class FetchFeedError extends Error {
   }
 }
 
+const BLOCKED_LOCAL_SUFFIXES = [
+  '.localhost',
+  '.local',
+  '.internal',
+  '.lan',
+  '.home.arpa',
+  '.corp',
+  '.intranet',
+  '.localdomain',
+];
+
+function isBlockedLocalHostname(hostname) {
+  const h = hostname.toLowerCase().replace(/\.+$/, '');
+  if (!h || h === 'localhost' || !h.includes('.')) return true;
+  return BLOCKED_LOCAL_SUFFIXES.some((suffix) => h.endsWith(suffix));
+}
+
+function isVpnTunFakeIpv4(ip) {
+  if (typeof ip !== 'string') return false;
+  const trimmed = ip.trim().replace(/^\[|\]$/g, '');
+  if (!net.isIPv4(trimmed)) return false;
+  const [a, b] = trimmed.split('.').map(Number);
+  if (a === 10) return true; // 10.0.0.0/8 corporate VPN / TUN virtual pool
+  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 Clash/Surge TUN Fake-IP
+  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 Tailscale/TUN CGNAT Fake-IP
+  return false;
+}
+
 function isPrivateIpv4(ip) {
   const parts = ip.split('.');
   if (parts.length !== 4) return true;
@@ -163,17 +191,13 @@ export function validateFeedUrl(rawUrl) {
   if (!host) {
     throw new FetchFeedError('ERR_UNSAFE_URL', 'URL must include a hostname.');
   }
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
+  const bareHost = host.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  if (net.isIP(bareHost)) {
+    if (isPrivateIp(bareHost)) {
+      throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked private IP literal "${bareHost}".`);
+    }
+  } else if (isBlockedLocalHostname(bareHost)) {
     throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${host}".`);
-  }
-  const bareHost = host.replace(/^\[|\]$/g, '');
-  if (net.isIP(bareHost) && isPrivateIp(bareHost)) {
-    throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked private IP literal "${bareHost}".`);
   }
   for (const rawKey of url.searchParams.keys()) {
     const lower = rawKey.toLowerCase();
@@ -305,14 +329,21 @@ async function atomicWriteBytes(outPath, buf) {
   }
 }
 
-async function assertHostResolvesPublic(hostname, lookupImpl) {
-  const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+async function assertHostResolvesPublic(parsedUrl, lookupImpl) {
+  const bare = parsedUrl.hostname
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
   if (net.isIP(bare)) {
     if (isPrivateIp(bare)) {
       throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked private IP "${bare}".`);
     }
     return;
   }
+  if (isBlockedLocalHostname(bare)) {
+    throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${bare}".`);
+  }
+  const allowVpnTunFakeIp = parsedUrl.protocol === 'https:';
   let records;
   try {
     records = await lookupImpl(bare, { all: true });
@@ -327,7 +358,16 @@ async function assertHostResolvesPublic(hostname, lookupImpl) {
   }
   for (const rec of records) {
     const addr = typeof rec === 'string' ? rec : rec?.address;
-    if (!addr || isPrivateIp(addr)) {
+    if (!addr) {
+      throw new FetchFeedError(
+        'ERR_SSRF_BLOCKED',
+        `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
+      );
+    }
+    if (isPrivateIp(addr)) {
+      if (allowVpnTunFakeIp && isVpnTunFakeIpv4(addr)) {
+        continue;
+      }
       throw new FetchFeedError(
         'ERR_SSRF_BLOCKED',
         `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
@@ -342,7 +382,7 @@ async function downloadFeedWithRedirects(initialUrl, lookupImpl, fetchImpl, time
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
     const parsed = validateFeedUrl(currentUrl);
-    await assertHostResolvesPublic(parsed.hostname, lookupImpl);
+    await assertHostResolvesPublic(parsed, lookupImpl);
 
     let res;
     try {

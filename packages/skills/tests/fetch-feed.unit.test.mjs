@@ -117,9 +117,38 @@ test('validateFeedUrl and isPrivateIp block non-HTTPS, credentials, signed param
     'https://example.com/feed.xml?X-Amz-Signature=deadbeef',
     'https://example.com/feed.xml?custom_secret=1',
     'https://localhost/feed.xml',
+    'https://intranet/feed.xml',
+    'https://foo.localhost/feed.xml',
+    'https://foo.local/feed.xml',
+    'https://foo.internal/feed.xml',
+    'https://foo.lan/feed.xml',
+    'https://foo.home.arpa/feed.xml',
+    'https://foo.corp/feed.xml',
+    'https://foo.intranet/feed.xml',
+    'https://foo.localdomain/feed.xml',
     'https://127.0.0.1/feed.xml',
+    'https://10.35.26.3/feed.xml',
+    'https://198.18.0.1/feed.xml',
+    'https://100.64.0.1/feed.xml',
+    'https://192.168.1.1/feed.xml',
+    'https://169.254.169.254/feed.xml',
+    'https://[::1]/feed.xml',
   ]) {
     assert.throws(() => validateFeedUrl(badUrl), `Expected rejection for ${badUrl}`);
+  }
+  for (const ssrfUrl of [
+    'https://10.35.26.3/feed.xml',
+    'https://198.18.0.1/feed.xml',
+    'https://100.64.0.1/feed.xml',
+    'https://127.0.0.1/feed.xml',
+    'https://192.168.1.1/feed.xml',
+    'https://169.254.169.254/feed.xml',
+    'https://localhost/feed.xml',
+    'https://foo.internal/feed.xml',
+    'https://foo.local/feed.xml',
+    'https://intranet/feed.xml',
+  ]) {
+    assert.throws(() => validateFeedUrl(ssrfUrl), { code: 'ERR_SSRF_BLOCKED' });
   }
 
   const ok = validateFeedUrl('https://hnrss.org/frontpage?count=20');
@@ -379,19 +408,30 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
     );
   }
 
-  // 3) SSRF private DNS & redirect-to-private-IP blocked
-  await assert.rejects(
-    fetchFeed({
-      url: 'https://evil.example.org/rss.xml',
-      dir,
-      issueId: '2026-12-23',
-      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
-      fetchImpl: async () => {
-        throw new Error('must not fetch');
-      },
-    }),
-    { code: 'ERR_SSRF_BLOCKED' },
-  );
+  // 3) SSRF private DNS & redirect-to-private-IP still blocked (loopback, metadata, LAN, ULA)
+  for (const blockedDnsIp of [
+    '127.0.0.1',
+    '169.254.169.254',
+    '192.168.1.10',
+    '172.16.0.5',
+    '::1',
+    'fc00::1',
+    'fe80::1',
+  ]) {
+    await assert.rejects(
+      fetchFeed({
+        url: 'https://evil.example.org/rss.xml',
+        dir,
+        issueId: '2026-12-23',
+        lookup: async () => [{ address: blockedDnsIp, family: blockedDnsIp.includes(':') ? 6 : 4 }],
+        fetchImpl: async () => {
+          throw new Error('must not fetch');
+        },
+      }),
+      { code: 'ERR_SSRF_BLOCKED' },
+      `Expected DNS SSRF block for ${blockedDnsIp}`,
+    );
+  }
   await assert.rejects(
     fetchFeed({
       url: 'https://public.example.org/rss.xml',
@@ -400,7 +440,7 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
       lookup: async (host) =>
         host === 'public.example.org'
           ? [{ address: '93.184.216.34', family: 4 }]
-          : [{ address: '10.0.0.9', family: 4 }],
+          : [{ address: '172.16.0.9', family: 4 }],
       fetchImpl: async (reqUrl) => {
         if (reqUrl.includes('public.example.org')) {
           return new Response(null, {
@@ -413,6 +453,25 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
     }),
     { code: 'ERR_SSRF_BLOCKED' },
   );
+
+  // 3b) Public multi-label HTTPS host resolving to VPN / TUN Fake-IP pools IS allowed
+  for (const fakeIp of ['10.35.26.3', '198.18.0.10', '100.64.1.2']) {
+    const vpnRes = await fetchFeed({
+      url: 'https://openai.com/news/rss.xml',
+      dir,
+      issueId: '2026-12-23',
+      limit: 2,
+      lookup: async () => [{ address: fakeIp, family: 4 }],
+      fetchImpl: async () =>
+        makeResponse(sampleRss, 200, { 'content-type': 'application/rss+xml' }),
+    });
+    assert.equal(
+      vpnRes.ok,
+      true,
+      `Expected VPN TUN Fake-IP ${fakeIp} to be allowed for public HTTPS domain`,
+    );
+    assert.equal(vpnRes.format, 'rss2');
+  }
 
   // 4) T2 internalStart lock blocks BEFORE DNS or HTTP call (both JS API and CLI)
   await writeFile(

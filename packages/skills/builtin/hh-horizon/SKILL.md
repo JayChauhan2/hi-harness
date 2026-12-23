@@ -11,15 +11,15 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 
 ## 活的内容 Spec 与同步协议
 
-| 文件                                       | 角色                                                                                                 | 变更规则                                                                             |
-| ------------------------------------------ | ---------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
-| `note/preferences.md`                      | 活的内容 Spec（规则、关注域、禁区、`sourceMode`、模板指针）                                          | **仅经用户确认 Spec Diff 后**经 `ledger.mjs set-preferences` 落盘，记 `ref` 可回滚   |
-| `note/sources.md`                          | 活的来源 Spec（`confirmed` / `discovered` / `blocked`）                                              | `confirmed` 与 `user` 屏蔽须用户确认；`discovered` 按台账自动优胜劣汰；禁存签名/令牌 |
-| `note/editions.jsonl`                      | 追加式事实台账（`article`、`issue`、`coverage`、`internalStart`、`question`、`answered`）            | 仅经 `ledger.mjs append` 原子追加；损坏时拒发并保留原文件不覆盖                      |
-| `note/issues/<issueId>-<slot>.html`        | 已发布的纯静态 HTML 成品（`news` / `method`）                                                        | 动态附件保存路径引用，**发布后不可移动或删除**                                       |
-| `note/issues/<issueId>-<slot>-cover.<ext>` | 已发布的按栏目动态封面头图（由 `goals_publish_progress.cover` 引用，兼容旧 `<issueId>-cover.<ext>`） | 持久化封面路径引用，**发布后不可移动或删除**                                         |
-| `note/drafts/<issueId>/`                   | 当期规划（`plan.json`）、草稿（`.src.html`）、`meta.json`、抓图、卡片与质检记录                      | 仅供生产与质检使用，不作为交付附件                                                   |
-| `note/templates/<name>.css`                | 用户长期要求沉淀的自定义 CSS 变量覆盖文件                                                            | 仅允许 `:root { --hz-... }` 白名单变量，经 Spec Diff 确认后写入 `preferences.md`     |
+| 文件                                       | 角色                                                                                                                      | 变更规则                                                                             |
+| ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `note/preferences.md`                      | 活的内容 Spec（规则、关注域、禁区、`sourceMode`、模板指针）                                                               | **仅经用户确认 Spec Diff 后**经 `ledger.mjs set-preferences` 落盘，记 `ref` 可回滚   |
+| `note/sources.md`                          | 活的来源 Spec（`confirmed` / `discovered` / `blocked`）                                                                   | `confirmed` 与 `user` 屏蔽须用户确认；`discovered` 按台账自动优胜劣汰；禁存签名/令牌 |
+| `note/editions.jsonl`                      | 追加式事实台账（`article`、`issue`、`coverage`、`internalStart`、`question`、`answered`）                                 | 仅经 `ledger.mjs append` 原子追加；损坏时拒发并保留原文件不覆盖                      |
+| `note/issues/<issueId>-<slot>.html`        | 已发布的纯静态 HTML 成品（扁平路径 `<issueId>-news.html` / `<issueId>-method.html`，严禁建 `<issueId>/news.html` 子目录） | 动态附件保存路径引用，**发布后不可移动或删除**                                       |
+| `note/issues/<issueId>-<slot>-cover.<ext>` | 已发布的按栏目动态封面头图（由 `goals_publish_progress.cover` 引用，兼容旧 `<issueId>-cover.<ext>`）                      | 持久化封面路径引用，**发布后不可移动或删除**                                         |
+| `note/drafts/<issueId>/`                   | 当期规划（`plan.json`）、草稿（`.src.html`）、`meta.json`、抓图、卡片与质检记录                                           | 仅供生产与质检使用，不作为交付附件                                                   |
+| `note/templates/<name>.css`                | 用户长期要求沉淀的自定义 CSS 变量覆盖文件                                                                                 | 仅允许 `:root { --hz-... }` 白名单变量，经 Spec Diff 确认后写入 `preferences.md`     |
 
 - **临时追问不改长期 Spec**：用户追问或回复文末思考题时，记录 `question` / `answered` 并纳入下期选题与 ZPD 上下文，绝不擅改 `preferences.md` / `sources.md`。
 - **长期品味变更必走 Spec Diff 确认**：长期偏好、来源、版式或范围变化须先呈最小 **Spec Diff**，待用户明确确认后再落盘；连续多期聚焦新方向时可发起轻量 Spec 复盘同步。
@@ -36,7 +36,7 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 
 ### 1. `news`：一篇多条精选（去软广 + 一手配图 + 头图 + 自然概念拆解）
 
-- **选材、结构与底线（全源同尺、交叉印证、反震惊体、不盲从官博）**：**排除软广与厂商自吹**，对 **Daily Papers / 论文聚合、科技媒体（量子位 / 新智元 / 机器之心等）与 OpenAI / Anthropic / DeepSeek / Google DeepMind / Gemini 等权威机构官博一律使用同一套实质影响标尺**——**绝不「发一篇就看一个」**，跳过官博商业合作 PR、企业销售推广、活动/政策通告、常规技巧盘点与无干货例行更新；Daily Papers 仅收架构/能力/成本实质突破或可验证工程演进（高票或窄场景 +1% 增量微调水文拒收，当天无达标论文则一篇不选）；媒体报道须先剥离「震惊」「打破」「开创」「炸裂」「屠榜」「彻底颠覆」等标题党渲染词、只按底层核验事实判断，且自有标题、动态卡片与正文严禁使用上述夸大词；**多信源交叉印证**：按事件归并，优先入选被 **≥2 类独立信源交叉印证**的事件（多家媒体搬运/翻译同一厂商 PR 只算单源，仅刚发布的重磅一手突破允许单源例外）。**收录 2–8 条（上限 8 条，软配比：≤5 条大行业热点 + ≤2 条用户直接相关的细分领域 + ≤1 条随机跨领域视野，至少 2 条不同事件，各桶均宁缺毋滥、不够格绝不凑数**，仅剩 1 条直接缺 `news`，绝不拆一为三或拉旧论文补位；用户显式单条深挖除外），并**严格按「影响力 + 对用户的价值」从高到低排序**（最重磅且对读者最有价值的放头条；`#1–#3` 可充分展开配多图，`#4–#8` 保持精炼易扫读，1 条跨领域视野可按影响力自然排位或作收尾压轴）。每条用自然流畅的杂志短段说清**核心一手事实 `<cite>`**，再自然点出它的**真正意味、值得留意的看点或实测局限**——**确有直接影响选型、成本或判断时才顺势点破，没有明显判断改变时绝不硬拔高、不瞎凑说教**（仍禁「值得关注」「影响深远」等空洞套话与机械填空标签）；**多维跑分/价格对比（≥2 对象 × ≥2 指标或 ≥4 组数字）必须优先用原文图表或紧凑 `<table>`**，严禁在段落里堆砌数字墙。挑 **1 个最难懂且值得展开的概念**，自然融入直白类比、具体例子并说清这个类比在什么条件下不再成立（配纯静态内联 `<svg>`）。
+- **选材、结构与底线（全源同尺、交叉印证、反震惊体、不盲从官博）**：**排除软广与厂商自吹**，对 **Daily Papers / 论文聚合、科技媒体（量子位 / 新智元 / 机器之心等）与 OpenAI / Anthropic / DeepSeek / Google DeepMind / Gemini 等权威机构官博一律使用同一套实质影响标尺**——**绝不「发一篇就看一个」**，跳过官博商业合作 PR、企业销售推广、活动/政策通告、常规技巧盘点与无干货例行更新；Daily Papers 仅收架构/能力/成本实质突破或可验证工程演进（高票或窄场景 +1% 增量微调水文拒收，当天无达标论文则一篇不选）；媒体报道须先剥离「震惊」「打破」「开创」「炸裂」「屠榜」「彻底颠覆」等标题党渲染词、只按底层核验事实判断，且自有标题、动态卡片与正文严禁使用上述夸大词；**多信源交叉印证**：按事件归并，优先入选被 **≥2 类独立信源交叉印证**的事件（多家媒体搬运/翻译同一厂商 PR 只算单源，仅刚发布的重磅一手突破允许单源例外）。**收录 2–8 条（上限 8 条，软配比：≤5 条大行业热点 + ≤2 条用户直接相关的细分领域 + ≤1 条随机跨领域视野，至少 2 条不同事件，各桶均宁缺毋滥、不够格绝不凑数**，仅剩 1 条直接缺 `news`，**严禁把单个软件的小版本更新日志（changelog）拆成几段冒充一整期资讯**、绝不拆一为三或拉旧论文补位；用户显式单条深挖除外），并**严格按「影响力 + 对用户的价值」从高到低排序**（最重磅且对读者最有价值的放头条；`#1–#3` 可充分展开配多图，`#4–#8` 保持精炼易扫读，1 条跨领域视野可按影响力自然排位或作收尾压轴）。每条用自然流畅的杂志短段说清**核心一手事实 `<cite>`**，再自然点出它的**真正意味、值得留意的看点或实测局限**——**确有直接影响选型、成本或判断时才顺势点破，没有明显判断改变时绝不硬拔高、不瞎凑说教**（仍禁「值得关注」「影响深远」等空洞套话与机械填空标签）；**多维跑分/价格对比（≥2 对象 × ≥2 指标或 ≥4 组数字）必须优先用原文图表或紧凑 `<table>`**，严禁在段落里堆砌数字墙。挑 **1 个最难懂且值得展开的概念**，自然融入直白类比、具体例子并说清这个类比在什么条件下不再成立（配纯静态内联 `<svg>`）。
 - **配图与头图（每条最多 3 张 + 分层预算 + 920 KiB 上限）**：T2 锁前用 `fetch-image.mjs` 为高价值条目抓取一手原文图表/界面截图（`#1–#3` 头部重点条最多配 3 张，`#4–#8` 精简为 0–1 张或紧凑表格，不硬凑装饰图），选最清晰抢眼的横版主图放于导语 `<p>` 后作顶层 `.hz-hero` 头图（头图与正文不重复，每张图 `<figcaption>` 须标出处，无图平滑降级不外链）；1–5 张图用默认 `--max-bytes 110000`，6–12 张图用 `--max-bytes 50000 --max-width 840`，超 12 张图改用 `--max-bytes 35000 --max-width 760` 或将配图聚焦头部高影响条目，确保 Base64 整篇 ≤ 920 KiB（详见 [playbooks/editorial-layout.md](playbooks/editorial-layout.md)）。
 
 ### 2. `method`：深度洞见（Deep Insight，与 `news` 解耦、锚定最近发展区 ZPD）
@@ -60,7 +60,7 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 ### 阶段 1 · 本地准备选题（Goal Session）
 
 1. **回执与账本**：确定 `<issueId>`，先查 `goals_list_progress` 核对 `hh-horizon:<issueId>:news`、`hh-horizon:<issueId>:method`（及兼容旧键 `hh-horizon:<issueId>`）的已发回执，并运行 `ledger.mjs init`（首次）与 `ledger.mjs context --dir . --issue-id <issueId>`；已有全量回执则补齐 `issue(state: "sent")` 退出，部分已发则仅续跑未发栏目绝不重发，遇 `CORRUPT_LEDGER` 立刻停产且不覆盖原文件。
-2. **扫源与全量历史防重（`news` + `method` 均必做）**：按 [sources.md](sources.md) 用 `fetch-feed.mjs` 双语抽样扫源与漏选检查；**动笔前必须对每条 `news` 候选和每篇 `method` 洞见/哲学主题执行全量历史检索**：`ledger.mjs lookup --dir . --event-key <key> --url <url> --topic <核心概念/主题词>`，严禁换个标题重复写过往已讲事件、概念、框架或观点（确有实质新证据或新角度时须显式记录 `priorId` + `delta`）。
+2. **扫源与全量历史防重（`news` + `method` 均必做）**：按 [sources.md](sources.md) **优先用 `fetch-feed.mjs` 拉取官方 RSS/API（中文 AI 首选 `aihot.news/feed.xml`），严禁用 `webSearch` 替代扫源**并做漏选检查；**动笔前必须对每条 `news` 候选和每篇 `method` 洞见/哲学主题执行全量历史检索**：`ledger.mjs lookup --dir . --event-key <key> --url <url> --topic <核心概念/主题词>`，严禁换个标题重复写过往已讲事件、概念、框架或观点（确有实质新证据或新角度时须显式记录 `priorId` + `delta`）。
 3. **ZPD 判定与规划**：完成冷启动 `method` 判定，在 `note/drafts/<issueId>/plan.json` 写清每篇单句目的、候选/漏选依据、历史查重结果与核验清单；两篇均不达标则安静记 `issue(state: "empty")` 后运行 `ledger.mjs cleanup-drafts --dir . --issue-id <issueId>` 清理草稿，不发动态也不通知主聊。
 
 ### 阶段 2 · 异步生产报告（遵循 `hh-goal/playbooks/delegate.md`）
@@ -71,7 +71,7 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 ### 阶段 3 · 会话内快速盲审质检（[playbooks/qa-review.md](playbooks/qa-review.md)）
 
 - **当前暂不调用 `invoke_subagent` 或子代理执行 QA**（规避 Antigravity ACP 等待子代理 180s 空闲超时 Bug）；直接在当前会话切换严格审稿人视角按 [playbooks/qa-review.md](playbooks/qa-review.md) 单轮快审：先遮附件逐张盲测 `card.json`（`{ news?: { summary, content, cover? }, method?: { summary, content, cover? }, mainNotify }`），再核查 `plan.json`、`*.src.html` 与封面图过 **N1–C2** 硬门禁与视觉/Spec 清单；**严禁读取编译后的 Base64 `*.html`**，直接采信 `render-html.mjs` 编译 JSON 统计。
-- `REJECT` 最多原地定向返修 1 次（不重置深读预算），仍失败则记 `omitted` 并剔除卡片承诺、不阻塞另一合格篇；仅 `PASS` 成品才复制到 `note/issues/<issueId>-<slot>.html` 并写入 `article` 事件。
+- `REJECT` 最多原地定向返修 1 次（不重置深读预算），仍失败则记 `omitted` 并剔除卡片承诺、不阻塞另一合格篇；仅 `PASS` 成品才复制到扁平路径 `note/issues/<issueId>-news.html` / `note/issues/<issueId>-method.html`（非 `<issueId>/news.html` 子目录）并写入 `article` 事件。
 
 ### 阶段 4 · 双通道幂等交付（精选封面动态 + 主聊提醒与产物卡）
 

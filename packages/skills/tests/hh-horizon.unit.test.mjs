@@ -128,6 +128,10 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /OpenAI \/ Anthropic \/ DeepSeek \/ Google DeepMind \/ Gemini/);
   assert.match(doc.content, /收录 2–8 条/);
   assert.match(doc.content, /上限 8 条/);
+  assert.match(doc.content, /更新日志（changelog）/);
+  assert.match(doc.content, /严禁用 `webSearch` 替代扫源/);
+  assert.match(doc.content, /aihot\.news\/feed\.xml/);
+  assert.match(doc.content, /note\/issues\/<issueId>-news\.html/);
   assert.match(
     doc.content,
     /≤5 条大行业热点 \+ ≤2 条用户直接相关的细分领域 \+ ≤1 条随机跨领域视野/,
@@ -382,6 +386,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /多信源交叉印证核验/);
   assert.match(qaMd, /≥2 类独立信源交叉印证/);
   assert.match(qaMd, /单源厂商 PR/);
+  assert.match(qaMd, /单一软件小版本更新日志硬拒稿/);
+  assert.match(qaMd, /更新日志（changelog）/);
   assert.match(qaMd, /软广 \/ 利益相关厂商推广硬拒稿/);
   assert.match(qaMd, /官博同样不盲从（绝不「发一篇就看一个」）/);
   assert.match(qaMd, /商业合作 PR/);

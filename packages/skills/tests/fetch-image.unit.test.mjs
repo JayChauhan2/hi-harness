@@ -130,10 +130,38 @@ test('isPrivateIp and validateImageUrl block SSRF IPs, non-HTTPS, credentials, a
     'https://example.com/photo.jpg?api_key=k',
     'https://example.com/photo.jpg?custom_token=1',
     'https://localhost/a.png',
+    'https://intranet/a.png',
+    'https://foo.localhost/a.png',
+    'https://foo.local/a.png',
+    'https://foo.internal/a.png',
+    'https://foo.lan/a.png',
+    'https://foo.home.arpa/a.png',
+    'https://foo.corp/a.png',
+    'https://foo.intranet/a.png',
+    'https://foo.localdomain/a.png',
     'https://127.0.0.1/a.png',
+    'https://10.35.26.3/a.png',
+    'https://198.18.0.1/a.png',
+    'https://100.64.0.1/a.png',
+    'https://192.168.1.1/a.png',
+    'https://169.254.169.254/a.png',
     'https://[::1]/a.png',
   ]) {
     assert.throws(() => validateImageUrl(badUrl), `Expected rejection for ${badUrl}`);
+  }
+  for (const ssrfUrl of [
+    'https://10.35.26.3/a.png',
+    'https://198.18.0.1/a.png',
+    'https://100.64.0.1/a.png',
+    'https://127.0.0.1/a.png',
+    'https://192.168.1.1/a.png',
+    'https://169.254.169.254/a.png',
+    'https://localhost/a.png',
+    'https://foo.internal/a.png',
+    'https://foo.local/a.png',
+    'https://intranet/a.png',
+  ]) {
+    assert.throws(() => validateImageUrl(ssrfUrl), { code: 'ERR_SSRF_BLOCKED' });
   }
 
   const okUrl = validateImageUrl(
@@ -211,8 +239,16 @@ test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, t
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
 
-  // 1) DNS resolves to private IP (including IPv6 ULA)
-  for (const ip of ['127.0.0.1', '10.0.0.5', '169.254.169.254', 'fc00::1', 'fe80::1']) {
+  // 1) DNS resolves to private/blocked IP (loopback, metadata, LAN, ULA, link-local)
+  for (const ip of [
+    '127.0.0.1',
+    '169.254.169.254',
+    '192.168.1.10',
+    '172.16.0.5',
+    '::1',
+    'fc00::1',
+    'fe80::1',
+  ]) {
     let fetched = false;
     await assert.rejects(
       fetchImage({
@@ -229,6 +265,24 @@ test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, t
       { code: 'ERR_SSRF_BLOCKED' },
     );
     assert.equal(fetched, false);
+  }
+
+  // 1b) Public multi-label HTTPS host resolving to VPN / TUN Fake-IP pools IS allowed
+  const smallPng = makePng(640, 360, false);
+  for (const [idx, fakeIp] of ['10.35.26.3', '198.18.0.10', '100.64.1.2'].entries()) {
+    const vpnImgRes = await fetchImage({
+      url: 'https://images.openai.com/hero.png',
+      out: `note/drafts/vpn-${idx}.png`,
+      dir,
+      issueId: '2026-12-23',
+      lookup: async () => [{ address: fakeIp, family: 4 }],
+      fetchImpl: async () => makeResponse(smallPng, 200, { 'content-type': 'image/png' }),
+    });
+    assert.equal(
+      vpnImgRes.ok,
+      true,
+      `Expected VPN TUN Fake-IP ${fakeIp} to be allowed for public HTTPS image domain`,
+    );
   }
 
   // 2) Redirect from public host to host resolving to private IP
