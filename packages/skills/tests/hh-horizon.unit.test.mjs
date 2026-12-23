@@ -61,14 +61,14 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /hh-goal\/playbooks\/delegate\.md/);
   assert.match(doc.content, /internalStart/);
 
-  // Keep SKILL.md concise via progressive disclosure (~120-145 lines)
+  // Keep SKILL.md concise via progressive disclosure (~98-115 lines)
   const skillLineCount = doc.content.trimEnd().split('\n').length;
   assert.ok(
-    skillLineCount <= 145,
-    `SKILL.md should stay tight via progressive disclosure (<= 145 lines), got ${skillLineCount} lines`,
+    skillLineCount <= 115,
+    `SKILL.md should stay tight via progressive disclosure (<= 115 lines), got ${skillLineCount} lines`,
   );
 
-  // Content-quality contracts in SKILL.md (purpose-first, verification caution, ADHD rhythm, anti-AI-fluff, zero floating concepts, no obscure metaphors, historical dedupe for news+method, ZPD, steelmanning, visuals/hero/cover, news digest, Feed card)
+  // Content-quality contracts in SKILL.md (purpose-first, verification caution, ADHD rhythm, anti-AI-fluff, zero floating concepts, no obscure metaphors, no scaffolding leaks & anti-fatigue rotation, historical dedupe for news+method, ZPD, steelmanning, visuals/hero/cover, news digest, Feed card)
   assert.match(doc.content, /目的先行与认知破界北极星/);
   assert.match(doc.content, /打破一个认知边界或盲区/);
   assert.match(doc.content, /信息复核与克制谨慎/);
@@ -78,6 +78,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /反 AI 套话/);
   assert.match(doc.content, /在当今时代/);
   assert.match(doc.content, /单段控制在 2–4 句/);
+  assert.match(doc.content, /神一致，形有变化/);
+  assert.match(doc.content, /严禁把内部思考脚手架词/);
+  assert.match(doc.content, /recentIssues/);
   assert.match(doc.content, /ledger\.mjs lookup --dir \. --event-key <key> --url <url> --topic/);
   assert.match(doc.content, /priorId/);
   assert.match(doc.content, /delta/);
@@ -89,14 +92,15 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /\.hz-hero/);
   assert.match(doc.content, /目标 3 条/);
   assert.match(doc.content, /至少 2 条不同事件/);
-  assert.match(doc.content, /类比失效边界/);
+  assert.match(doc.content, /在什么条件下不再成立/);
+  assert.doesNotMatch(doc.content, /`类比失效边界`/);
   assert.match(doc.content, /深度洞见/);
   assert.match(doc.content, /Deep Insight/);
   assert.match(doc.content, /建议 30 字内/);
   assert.match(doc.content, /首屏禁区/);
   assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
 
-  // Dedicated deep-insight playbook checks (concise <= 90 lines, ZPD, decoupling, historical lookup, steelmanning, implicit assumptions, core variables, SEP, ADHD rhythm, anti-obscure metaphors, anti-AI-fluff)
+  // Dedicated deep-insight playbook checks (concise <= 90 lines, ZPD, decoupling, historical lookup, steelmanning, implicit assumptions, core variables, SEP, ADHD rhythm, anti-obscure metaphors, anti-AI-fluff, zero scaffolding leaks, natural worked example)
   const deepInsightMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/deep-insight.md', {
     source: 'builtin',
   });
@@ -115,20 +119,36 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(deepInsightMd, /双向钢人论证/);
   assert.match(deepInsightMd, /1–2 个核心变量/);
   assert.match(deepInsightMd, /https:\/\/plato\.stanford\.edu\//);
+  assert.match(deepInsightMd, /神一致，形有变化/);
+  assert.match(deepInsightMd, /幕后思考脚手架严禁露馅/);
+  assert.match(deepInsightMd, /recentIssues/);
+  assert.match(deepInsightMd, /editorial/);
+  assert.match(deepInsightMd, /field-notes/);
   assert.match(deepInsightMd, /ADHD/);
   assert.match(deepInsightMd, /禁止悬空概念|禁悬空概念/);
   assert.match(deepInsightMd, /严禁晦涩比喻|晦涩难懂的比喻/);
   assert.match(deepInsightMd, /反 AI 模板腔|反 AI 套话/);
   assert.match(deepInsightMd, /2–4 句/);
+  // Worked example (Section 4) must NOT contain mechanical bold scaffolding labels
+  const exampleStart = deepInsightMd.indexOf('## 4.');
+  assert.ok(exampleStart > 0, 'playbooks/deep-insight.md must have Section 4 worked example');
+  const workedExample = deepInsightMd.slice(exampleStart);
+  assert.doesNotMatch(
+    workedExample,
+    /\*\*(?:困境与结论|隐含假设与常见误区|双向钢人|核心变量与三步动作|一手依据与边界|关键追问)\*\*/,
+    'Worked example must model natural editorial prose without scaffolding labels',
+  );
   assert.doesNotMatch(deepInsightMd, /--dr-|\.dr-/);
 
-  // Editorial layout playbook checks (hero banner, fetch-image.mjs, 800 KiB budget)
+  // Editorial layout playbook checks (hero banner, fetch-image.mjs, 800 KiB budget, register rotation)
   const layoutMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/editorial-layout.md', {
     source: 'builtin',
   });
   assert.match(layoutMd, /fetch-image\.mjs/);
   assert.match(layoutMd, /\.hz-hero/);
   assert.match(layoutMd, /--hz-bg/);
+  assert.match(layoutMd, /神一致，形有变化/);
+  assert.match(layoutMd, /recentIssues/);
   assert.doesNotMatch(layoutMd, /--dr-|\.dr-/);
   assert.match(layoutMd, /800 KiB/);
 
@@ -241,6 +261,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /反晦涩比喻/);
   assert.match(qaMd, /反 AI 套话与高密度表达/);
   assert.match(qaMd, /AI 模板腔/);
+  assert.match(qaMd, /严禁露出幕后思考术语/);
+  assert.match(qaMd, /防八股审美疲劳/);
+  assert.match(qaMd, /recentIssues/);
   assert.match(qaMd, /goals_publish_progress\.cover/);
   assert.match(qaMd, /\.hz-hero/);
   assert.doesNotMatch(qaMd, /--dr-|\.dr-/);
