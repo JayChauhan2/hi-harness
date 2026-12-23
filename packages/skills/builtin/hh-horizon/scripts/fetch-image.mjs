@@ -24,11 +24,12 @@ const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_REDIRECT_HOPS = 3;
 const MAX_BATCH_IMAGES = 20;
 const DEFAULT_BATCH_CONCURRENCY = 4;
-const DEFAULT_MAX_WIDTH = 960;
-const DEFAULT_MAX_BYTES = 110_000;
+const DEFAULT_MAX_WIDTH = 1440;
+const DEFAULT_MAX_BYTES = 180_000;
 const DEFAULT_MIN_WIDTH = 320;
 const DEFAULT_MIN_HEIGHT = 180;
 const DEFAULT_SIPS_PATH = '/usr/bin/sips';
+const DEFAULT_FFMPEG_PATH = 'ffmpeg';
 
 const EXT_TO_MIME = {
   '.jpg': 'image/jpeg',
@@ -36,6 +37,13 @@ const EXT_TO_MIME = {
   '.png': 'image/png',
   '.webp': 'image/webp',
   '.gif': 'image/gif',
+};
+
+const MIME_TO_EXT = {
+  'image/jpeg': '.jpg',
+  'image/png': '.png',
+  'image/webp': '.webp',
+  'image/gif': '.gif',
 };
 
 const SENSITIVE_QUERY_KEYS = new Set([
@@ -489,6 +497,24 @@ async function hasExecutable(filePath) {
   }
 }
 
+async function hasFfmpeg(ffmpegPath) {
+  if (!ffmpegPath) return false;
+  try {
+    await execFile(ffmpegPath, ['-version'], { timeout: 3000 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function adjustRelPathExtension(outRel, mime) {
+  const ext = path.extname(outRel).toLowerCase();
+  if (EXT_TO_MIME[ext] === mime) return outRel;
+  const targetExt = MIME_TO_EXT[mime];
+  if (!targetExt) return outRel;
+  return `${outRel.slice(0, outRel.length - ext.length)}${targetExt}`;
+}
+
 async function querySipsDimensions(sipsPath, filePath) {
   try {
     const { stdout } = await execFile(sipsPath, [
@@ -534,6 +560,7 @@ async function compressWithSips({
   targetMime,
   maxWidth,
   maxBytes,
+  minWidth,
 }) {
   const sipsFormatByMime = {
     'image/jpeg': 'jpeg',
@@ -581,16 +608,20 @@ async function compressWithSips({
   };
 
   try {
-    const baseW = Math.min(dims.width, maxWidth);
+    const baseW = Math.max(minWidth, Math.min(dims.width, maxWidth));
     if (targetFormat === 'jpeg') {
-      for (const q of [82, 72, 62, 52]) {
+      for (const q of [84, 74, 64, 54, 46]) {
         const res = await trySips(baseW, q);
         if (res && res.buf.byteLength <= maxBytes) return res;
       }
-      const fallbackW = Math.min(720, baseW);
-      for (const q of [65, 55]) {
-        const res = await trySips(fallbackW, q);
-        if (res && res.buf.byteLength <= maxBytes) return res;
+      const fallbackWidths = [...new Set([960, 720, 600].map((w) => Math.min(w, baseW)))].filter(
+        (w) => w < baseW && w >= minWidth,
+      );
+      for (const w of fallbackWidths) {
+        for (const q of [68, 56, 46]) {
+          const res = await trySips(w, q);
+          if (res && res.buf.byteLength <= maxBytes) return res;
+        }
       }
       return null;
     }
@@ -598,8 +629,9 @@ async function compressWithSips({
     // PNG / GIF: resize to maxWidth (and fallback to min(720, baseW) if needed)
     const first = await trySips(baseW);
     if (first && first.buf.byteLength <= maxBytes) return first;
-    if (baseW > 720) {
-      const second = await trySips(720);
+    const fallbackW = Math.min(720, baseW);
+    if (fallbackW < baseW && fallbackW >= minWidth) {
+      const second = await trySips(fallbackW);
       if (second && second.buf.byteLength <= maxBytes) return second;
     }
     return null;
@@ -611,10 +643,80 @@ async function compressWithSips({
   }
 }
 
+async function compressWithFfmpeg({
+  ffmpegPath,
+  rawBuf,
+  rawMime,
+  dims,
+  outDir,
+  targetMime,
+  maxWidth,
+  maxBytes,
+  minWidth,
+}) {
+  if (targetMime !== 'image/jpeg' && targetMime !== 'image/png') return null;
+
+  const srcExt = MIME_TO_EXT[rawMime] ?? '.bin';
+  const outExt = targetMime === 'image/jpeg' ? '.jpg' : '.png';
+  const token = `${process.pid}.${randomBytes(6).toString('hex')}`;
+  const srcTmp = path.join(outDir, `.fetch-ff-src.${token}${srcExt}`);
+  const candTmp = path.join(outDir, `.fetch-ff-cand.${token}${outExt}`);
+
+  await mkdir(outDir, { recursive: true });
+  await writeFile(srcTmp, rawBuf, { mode: 0o600 });
+
+  const tryFfmpeg = async (targetW, qv) => {
+    const args = ['-y', '-v', 'error', '-i', srcTmp];
+    if (targetW < dims.width) {
+      args.push('-vf', `scale=${targetW}:-2`);
+    }
+    if (targetMime === 'image/jpeg' && qv !== undefined) {
+      args.push('-q:v', String(qv));
+    }
+    args.push('-frames:v', '1', candTmp);
+    await execFile(ffmpegPath, args, { timeout: 10_000 });
+    const buf = await readFile(candTmp);
+    const outMime = sniffImageMime(buf);
+    if (outMime !== targetMime) return null;
+    const outDims = parseImageDimensions(buf, outMime);
+    if (!outDims) return null;
+    return { buf, dims: outDims };
+  };
+
+  try {
+    const baseW = Math.max(minWidth, Math.min(dims.width, maxWidth));
+    if (targetMime === 'image/jpeg') {
+      for (const qv of [4, 7, 11, 16, 22]) {
+        const res = await tryFfmpeg(baseW, qv);
+        if (res && res.buf.byteLength <= maxBytes) return res;
+      }
+      const fallbackWidths = [...new Set([960, 720, 600].map((w) => Math.min(w, baseW)))].filter(
+        (w) => w < baseW && w >= minWidth,
+      );
+      for (const w of fallbackWidths) {
+        for (const qv of [9, 15, 22]) {
+          const res = await tryFfmpeg(w, qv);
+          if (res && res.buf.byteLength <= maxBytes) return res;
+        }
+      }
+      return null;
+    }
+
+    const first = await tryFfmpeg(baseW);
+    if (first && first.buf.byteLength <= maxBytes) return first;
+    return null;
+  } catch {
+    return null;
+  } finally {
+    await unlink(srcTmp).catch(() => {});
+    await unlink(candTmp).catch(() => {});
+  }
+}
+
 export function resolveBatchAutoBudget(count) {
-  if (count <= 5) return { maxBytes: 110_000, maxWidth: 1080 };
-  if (count <= 12) return { maxBytes: 50_000, maxWidth: 840 };
-  return { maxBytes: 35_000, maxWidth: 760 };
+  if (count <= 5) return { maxBytes: 180_000, maxWidth: 1440 };
+  if (count <= 12) return { maxBytes: 90_000, maxWidth: 960 };
+  return { maxBytes: 45_000, maxWidth: 760 };
 }
 
 async function runWithConcurrency(items, concurrency, fn) {
@@ -646,6 +748,7 @@ export async function fetchImageBatch(options) {
     concurrency = DEFAULT_BATCH_CONCURRENCY,
     fetchImpl = globalThis.fetch,
     sipsPath = DEFAULT_SIPS_PATH,
+    ffmpegPath = DEFAULT_FFMPEG_PATH,
   } = options;
 
   if (!Array.isArray(items) || items.length === 0 || items.length > MAX_BATCH_IMAGES) {
@@ -687,6 +790,7 @@ export async function fetchImageBatch(options) {
         timeoutMs,
         fetchImpl,
         sipsPath,
+        ffmpegPath,
       });
       return { url: item.url, ...res };
     } catch (err) {
@@ -728,6 +832,7 @@ export async function fetchImage(options) {
     timeoutMs = DEFAULT_TIMEOUT_MS,
     fetchImpl = globalThis.fetch,
     sipsPath = DEFAULT_SIPS_PATH,
+    ffmpegPath = DEFAULT_FFMPEG_PATH,
   } = options;
 
   if (!skipT2Check && (!issueId || typeof issueId !== 'string' || !issueId.trim())) {
@@ -820,29 +925,100 @@ export async function fetchImage(options) {
     };
   }
 
-  // 7. Resize / compress via macOS sips when available
-  if (sipsAvailable) {
-    const compressed = await compressWithSips({
-      sipsPath,
-      rawBuf,
-      rawMime,
-      dims,
-      outDir: path.dirname(outPath),
-      targetMime,
-      maxWidth,
-      maxBytes,
-    });
-    if (compressed && compressed.buf.byteLength <= maxBytes) {
-      await atomicWriteFileBytes(outPath, compressed.buf);
+  let ffmpegAvailable = null;
+  const tryCompressToMime = async (desiredMime) => {
+    if (sipsAvailable) {
+      const viaSips = await compressWithSips({
+        sipsPath,
+        rawBuf,
+        rawMime,
+        dims,
+        outDir: path.dirname(outPath),
+        targetMime: desiredMime,
+        maxWidth,
+        maxBytes,
+        minWidth,
+      });
+      if (viaSips && viaSips.buf.byteLength <= maxBytes) return viaSips;
+    }
+    if (ffmpegAvailable === null) {
+      ffmpegAvailable = await hasFfmpeg(ffmpegPath);
+    }
+    if (ffmpegAvailable) {
+      const viaFfmpeg = await compressWithFfmpeg({
+        ffmpegPath,
+        rawBuf,
+        rawMime,
+        dims,
+        outDir: path.dirname(outPath),
+        targetMime: desiredMime,
+        maxWidth,
+        maxBytes,
+        minWidth,
+      });
+      if (viaFfmpeg && viaFfmpeg.buf.byteLength <= maxBytes) return viaFfmpeg;
+    }
+    return null;
+  };
+
+  // 7. Try best-effort resize/convert in requested targetMime
+  const compressed = await tryCompressToMime(targetMime);
+  if (compressed && compressed.buf.byteLength <= maxBytes) {
+    await atomicWriteFileBytes(outPath, compressed.buf);
+    return {
+      ok: true,
+      out: outPath,
+      relPath,
+      bytes: compressed.buf.byteLength,
+      width: compressed.dims.width,
+      height: compressed.dims.height,
+      mime: targetMime,
+      aspectRatio: Number((compressed.dims.width / compressed.dims.height).toFixed(4)),
+      resized: true,
+    };
+  }
+
+  // 8. Never reject an image that already fits bytes <= maxBytes just because width > maxWidth
+  //    or format transcoding is unavailable — CSS max-width handles display width cleanly.
+  if (rawBuf.byteLength <= maxBytes) {
+    const adjustedRel = adjustRelPathExtension(relPath, rawMime);
+    const finalTarget =
+      adjustedRel === relPath
+        ? { outPath, relPath }
+        : await validateAndPrepareOutputPath(goalDir, adjustedRel);
+    await atomicWriteFileBytes(finalTarget.outPath, rawBuf);
+    return {
+      ok: true,
+      out: finalTarget.outPath,
+      relPath: finalTarget.relPath,
+      bytes: rawBuf.byteLength,
+      width: dims.width,
+      height: dims.height,
+      mime: rawMime,
+      aspectRatio: Number((dims.width / dims.height).toFixed(4)),
+      resized: false,
+    };
+  }
+
+  // 9. Automatic cross-format JPEG fallback when bytes > maxBytes and original format couldn't fit
+  if (targetMime !== 'image/jpeg') {
+    const jpegFallback = await tryCompressToMime('image/jpeg');
+    if (jpegFallback && jpegFallback.buf.byteLength <= maxBytes) {
+      const jpegRel = adjustRelPathExtension(relPath, 'image/jpeg');
+      const finalTarget =
+        jpegRel === relPath
+          ? { outPath, relPath }
+          : await validateAndPrepareOutputPath(goalDir, jpegRel);
+      await atomicWriteFileBytes(finalTarget.outPath, jpegFallback.buf);
       return {
         ok: true,
-        out: outPath,
-        relPath,
-        bytes: compressed.buf.byteLength,
-        width: compressed.dims.width,
-        height: compressed.dims.height,
-        mime: targetMime,
-        aspectRatio: Number((compressed.dims.width / compressed.dims.height).toFixed(4)),
+        out: finalTarget.outPath,
+        relPath: finalTarget.relPath,
+        bytes: jpegFallback.buf.byteLength,
+        width: jpegFallback.dims.width,
+        height: jpegFallback.dims.height,
+        mime: 'image/jpeg',
+        aspectRatio: Number((jpegFallback.dims.width / jpegFallback.dims.height).toFixed(4)),
         resized: true,
       };
     }
@@ -850,7 +1026,7 @@ export async function fetchImage(options) {
 
   throw new FetchImageError(
     'ERR_IMAGE_TOO_LARGE',
-    `Image (${rawBuf.byteLength} bytes, ${dims.width}x${dims.height}, ${rawMime}) could not fit within ${maxBytes} bytes and width <= ${maxWidth}px as ${targetMime}.`,
+    `Image (${rawBuf.byteLength} bytes, ${dims.width}x${dims.height}, ${rawMime}) could not fit within ${maxBytes} bytes and width <= ${maxWidth}px even with JPEG fallback.`,
   );
 }
 
@@ -925,8 +1101,8 @@ Flags:
   --pair <url> <out>      Batch mode: Repeatable URL + relative output path pair (safe with "=" in URLs).
   --issue-id <issueId>    Issue ID checked against note/editions.jsonl internalStart T2 lock.
   --dir <goalDir>         Goal workspace directory (default: cwd).
-  --max-width <320..1920> Max output width in px (single default: 960; batch auto-scales 1080/840/760).
-  --max-bytes <bytes>     Max output bytes (single default: 110000; batch auto-scales 110k/50k/35k for 1-5/6-12/13+).
+  --max-width <320..1920> Max output width in px (single default: 1440; batch auto-scales 1440/960/760; best-effort if bytes fit).
+  --max-bytes <bytes>     Max output bytes (single default: 180000; batch auto-scales 180k/90k/45k for 1-5/6-12/13+; auto-JPEG fallback).
   --min-width / --min-height  Minimum pixel filter to reject icons/avatars (default: 320 / 180).
   --help, -h              Print this help and exit 0.
 

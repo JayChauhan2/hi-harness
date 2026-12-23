@@ -104,7 +104,7 @@
 
 ### 原文图片安全抓取与压缩（`fetch-image.mjs`，须在 T2 锁前运行）
 
-所有公网图片必须经 `fetch-image.mjs` 下载校验与压缩后再通过 `<img data-local-src>` 内嵌（**严格在写入 `internalStart` T2 锁前执行**）；优先使用 `--batch` 并发批量抓取（自动按图数缩放字节预算：1–5 张 110 KiB / 1080px，6–12 张 50 KiB / 840px，13+ 张 35 KiB / 760px）：
+所有公网图片必须经 `fetch-image.mjs` 下载校验与压缩后再通过 `<img data-local-src>` 内嵌（**严格在写入 `internalStart` T2 锁前执行**）；优先使用 `--batch` 并发批量抓取（自动按图数缩放字节预算：1–5 张 180 KiB / 1440px，6–12 张 90 KiB / 960px，13+ 张 45 KiB / 760px；单图超字节预算时自动转 JPEG 并返回最终 `relPath`）：
 
 ```sh
 # 1) 推荐：并发批量抓取正文配图与按栏目封面（manifest.json 为 [{"url":"...","out":"...","maxWidth?":1280,"maxBytes?":250000}]）
@@ -113,21 +113,21 @@ node "<skill-root>/scripts/fetch-image.mjs" \
   --dir . \
   --issue-id "<issueId>" > "note/drafts/<issueId>/images.json"
 
-# 2) 单张调试或定向重抓（单篇 6–12 张图时附 --max-width 840 --max-bytes 50000；封面可附 --max-width 1280 --max-bytes 250000）
+# 2) 单张调试或定向重抓（单篇 6–12 张图时附 --max-width 960 --max-bytes 90000；封面可附 --max-width 1280 --max-bytes 250000）
 node "<skill-root>/scripts/fetch-image.mjs" \
   --url "https://example.org/article/chart.jpg" \
   --out "note/drafts/<issueId>/img-2.jpg" \
   --dir . \
   --issue-id "<issueId>" \
-  --max-width 840 \
-  --max-bytes 50000
+  --max-width 960 \
+  --max-bytes 90000
 ```
 
 - **智能 Base64 字节预算（严守 920 KiB 上限）**：Base64 编码会带来约 +33% 膨胀，Desktop 预览硬上限为 1 MiB（`1,048,576` 字节），`render-html.mjs` 强制硬上限为 **920 KiB（`942,080` 字节，保留 104 KiB 安全余量）**：
-  - 单篇 **1–5 张图**：使用默认 `--max-bytes 110000` 即可；
-  - 单篇 **6–12 张图**：传入 `--max-bytes 50000 --max-width 840`（在 680px 正文栏内依旧锐利清晰，且 12 张 × 50 KiB × 1.33 ≈ 800 KiB，留足文字与样式余量）；
-  - 单篇若拟嵌入 **> 12 张图**（例如 6–8 条资讯的高密度期）：传入 `--max-bytes 35000 --max-width 760`，或优先把配图集中在 `#1–#3` 最高影响条目、`#4–#8` 改用 0–1 张图或紧凑 `<table>`，确保整篇 Base64 HTML 稳压在 920 KiB 内，绝不抓取装饰图凑数。
-- 脚本自动执行：T2 `internalStart` 锁前置校验、HTTPS 且无凭据/签名参数校验、逐跳防 SSRF DNS 解析校验、12 秒超时与 8 MiB 流式上限、真实光栅魔数（PNG/JPEG/WebP/GIF）与最小像素门槛（默认 `320x180`，自动拦截小图标/头像/追踪像素）、以及 macOS `sips` 自动缩放压缩和原子落盘。
+  - 单篇 **1–5 张图**：使用默认 `--max-bytes 180000 --max-width 1440` 即可（字节已达标绝不因宽度略超而拒图）；
+  - 单篇 **6–12 张图**：传入 `--max-bytes 90000 --max-width 960`（超限自动转 JPEG 压缩，兼顾图表清晰度与总包余量）；
+  - 单篇若拟嵌入 **> 12 张图**（例如 6–8 条资讯的高密度期）：传入 `--max-bytes 45000 --max-width 760`，或优先把配图集中在 `#1–#3` 最高影响条目、`#4–#8` 改用 0–1 张图或紧凑 `<table>`，确保整篇 Base64 HTML 稳压在 920 KiB 内，绝不抓取装饰图凑数。
+- 脚本自动执行：T2 `internalStart` 锁前置校验、HTTPS 且无凭据/签名参数与逐跳回环/元数据 URL 安全校验、12 秒超时与 8 MiB 流式上限、真实光栅魔数（PNG/JPEG/WebP/GIF）与最小像素门槛（默认 `320x180`，自动拦截小图标/头像/追踪像素）、以及 `sips`/`ffmpeg` 自动缩放压缩、跨格式 JPEG 降级和原子落盘。
 - `<img data-local-src>` 规则：
   - 路径必须位于当前 Goal 工作区目录内（相对 `--workspace-dir` 或 `--note-dir` 的父目录），禁止 `..` 与符号链接；
   - 仅支持 PNG / JPEG / WebP / GIF（魔数须与扩展名一致），单图 ≤ **200 KiB**，编译后整篇 HTML 严格 **≤ 920 KiB**（距 Desktop 1 MiB 预览上限留足 104 KiB 安全余量）；

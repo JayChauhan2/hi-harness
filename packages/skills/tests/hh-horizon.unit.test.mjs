@@ -143,7 +143,26 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /开创历史/);
   assert.match(doc.content, /彻底颠覆/);
   assert.match(doc.content, /更新日志（changelog）/);
-  assert.match(doc.content, /严禁用 `webSearch` 替代扫源/);
+  assert.match(doc.content, /NO-PREMATURE-BAILOUT/);
+  assert.match(doc.content, /schedules_create/);
+  assert.match(doc.content, /严禁发「尚未交付」通知/);
+  assert.match(doc.content, /严禁读取.*playbooks\/first-run\.md/);
+  assert.match(doc.content, /messages\.md/);
+  assert.match(doc.content, /Step 2A · 广域热榜粗筛（Broad Radar）/);
+  assert.match(doc.content, /Step 2B · 垂域专项深挖（Vertical User-Relevant Hunt）/);
+  assert.match(doc.content, /--limit 20/);
+  assert.match(doc.content, /api\/v1\/agent\/daily/);
+  assert.match(doc.content, /300–450 字/);
+  assert.match(doc.content, /150–250 字/);
+  assert.match(doc.content, /≥ 1,400 字/);
+  assert.match(doc.content, /1,200–1,800 字/);
+  assert.match(doc.content, /严禁每段末尾贴免责套话/);
+  assert.match(doc.content, /ERR_BODY_TOO_THIN/);
+  assert.match(
+    doc.content,
+    /严禁要求主聊发送「产物卡」或调用 `request_output\(type: "artifacts"\)`/,
+  );
+  assert.match(doc.content, /严禁用 `webSearch` 替代 2A 批扫源/);
   assert.match(doc.content, /aihot\.news\/feed\.xml/);
   assert.match(doc.content, /note\/issues\/<I>-news\.html/);
   assert.match(doc.content, /`≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/);
@@ -172,6 +191,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   );
   assert.match(deepInsightMd, /与 `news` 彻底解耦/);
   assert.match(deepInsightMd, /单点打穿/);
+  assert.match(deepInsightMd, /1,200–1,800 字/);
+  assert.match(deepInsightMd, /至少包含 \*\*1 幅清晰纯静态内联 `<svg>`/);
+  assert.match(deepInsightMd, /自然口径而非律师免责/);
   assert.match(deepInsightMd, /≤ 1 个/);
   assert.match(deepInsightMd, /视觉前置/);
   assert.match(deepInsightMd, /隐形案头工具书/);
@@ -235,8 +257,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(layoutMd, /每条最多 3 张高价值原文图/);
   assert.match(layoutMd, /分层视觉节奏/);
   assert.match(layoutMd, /视觉前置/);
-  assert.match(layoutMd, /--max-bytes 50000 --max-width 840/);
-  assert.match(layoutMd, /--max-bytes 35000 --max-width 760/);
+  assert.match(layoutMd, /--max-bytes 90000 --max-width 960/);
+  assert.match(layoutMd, /--max-bytes 45000 --max-width 760/);
   assert.match(layoutMd, /神一致，形有变化/);
   assert.match(layoutMd, /recentIssues/);
   assert.doesNotMatch(layoutMd, /--dr-|\.dr-/);
@@ -262,6 +284,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /中文读者（`zh-\*`）/);
   assert.match(sourcesMd, /英文读者（`en-\*`）/);
   assert.match(sourcesMd, /获取方式优先级/);
+  assert.match(sourcesMd, /广域热榜（Broad Radar）/);
+  assert.match(sourcesMd, /垂域一手（Vertical Primary）/);
+  assert.match(sourcesMd, /--limit 20/);
   assert.match(sourcesMd, /fetch-feed\.mjs/);
   assert.match(sourcesMd, /--save-raw/);
   assert.match(sourcesMd, /ERR_NOT_A_FEED/);
@@ -365,93 +390,64 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /严禁在读者可见的正文、标题、动态卡片或摘要中点名「斯坦福哲学百科」/);
   assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);
 
-  // Binary 1/0 reader-first QA gates (N1-N3, M1, C1-C2) + purpose/cold-start + visuals/cover + preserved schema
+  // Compact high-signal reader-first QA gates (<= 5500 bytes, <= 95 lines) + preserved JSON schema
   const qaMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/qa-review.md', {
     source: 'builtin',
   });
-  assert.match(qaMd, /先遮住附件/);
-  assert.match(qaMd, /当前暂不调用 `invoke_subagent` 或任何子代理/);
-  assert.match(qaMd, /180s `runtime_timeout`/);
-  assert.match(qaMd, /card\.json/);
-  assert.match(qaMd, /news\.src\.html/);
-  assert.match(qaMd, /method\.src\.html/);
-  assert.match(
-    qaMd,
-    /严禁在 QA 中 `read_file` 读取 400KB\+ 已编译内嵌 Base64 图片的 `\.html` 成品/,
+  const qaBytes = Buffer.byteLength(qaMd, 'utf8');
+  const qaLines = qaMd.trimEnd().split('\n').length;
+  assert.ok(
+    qaBytes <= 5500,
+    `playbooks/qa-review.md must stay compact (<= 5500 bytes), got ${qaBytes} bytes`,
   );
+  assert.ok(
+    qaLines <= 95,
+    `playbooks/qa-review.md must stay compact (<= 95 lines), got ${qaLines} lines`,
+  );
+  assert.match(qaMd, /先遮附件盲测 `card\.json`/);
+  assert.match(qaMd, /暂不调用 `invoke_subagent`/);
+  assert.match(qaMd, /180s `runtime_timeout`/);
+  assert.match(qaMd, /ERR_BODY_TOO_THIN/);
+  assert.match(qaMd, /严禁 `read_file` 读取 400KB\+ 已编译 Base64 `\.html` 成品/);
   assert.doesNotMatch(qaMd, /优先独立异步 subagent/);
-  for (const gate of ['**N1**', '**N2**', '**N3**', '**M1**', '**C1**', '**C2**']) {
+  for (const gate of ['**N1', '**N2', '**N3', '**M1', '**C1', '**C2']) {
     assert.ok(qaMd.includes(gate), `playbooks/qa-review.md must define binary gate ${gate}`);
   }
   assert.match(qaMd, /cold_start_insufficient_user_context/);
-  assert.match(qaMd, /打破了哪个认知边界\/盲区/);
-  assert.match(qaMd, /时效与复核谨慎/);
-  assert.match(qaMd, /热点覆盖、反软广、双语匹配与防重/);
-  assert.match(qaMd, /多信源交叉印证核验/);
+  assert.match(qaMd, /禁每段末尾贴免责套话/);
+  assert.match(qaMd, /2A 广域热榜 \+ 2B 垂域深挖/);
   assert.match(qaMd, /≥2 类独立信源交叉印证/);
   assert.match(qaMd, /单源厂商 PR/);
-  assert.match(qaMd, /单一软件小版本更新日志硬拒稿/);
-  assert.match(qaMd, /更新日志（changelog）/);
-  assert.match(qaMd, /软广 \/ 利益相关厂商推广硬拒稿/);
-  assert.match(qaMd, /官博同样不盲从（绝不「发一篇就看一个」）/);
-  assert.match(qaMd, /商业合作 PR/);
-  assert.match(qaMd, /常规盘点/);
-  assert.match(qaMd, /窄场景 \+1% 基准微调/);
-  assert.match(qaMd, /震惊 \/ 打破 \/ 开创 \/ 炸裂 \/ 屠榜 \/ 彻底颠覆/);
-  assert.match(qaMd, /无达标论文则一篇不选/);
-  assert.match(qaMd, /语言偏好/);
+  assert.match(qaMd, /单一 changelog 拆段凑数/);
   assert.match(qaMd, /ledger\.mjs lookup/);
   assert.match(qaMd, /priorId/);
   assert.match(qaMd, /delta/);
+  assert.match(qaMd, /4–6 条/);
+  assert.match(qaMd, /300–450 字/);
+  assert.match(qaMd, /150–250 字/);
+  assert.match(qaMd, /≥1,400 字/);
+  assert.match(qaMd, /1,200–1,800 字/);
+  assert.match(qaMd, /`≤5` 大行业 \+ `≤2` 细分 \+ `≤1` 跨界/);
+  assert.match(qaMd, /按「影响力 \+ 用户价值」降序/);
   assert.match(qaMd, /ZPD/);
-  assert.match(qaMd, /双向钢人论证/);
-  assert.match(qaMd, /SEP/);
-  assert.match(qaMd, /ADHD 扫读测试/);
-  assert.match(qaMd, /零悬空概念/);
-  assert.match(qaMd, /反晦涩比喻/);
-  assert.match(qaMd, /内容形态与自然解读/);
-  assert.match(qaMd, /2–8 条独立变化/);
-  assert.match(qaMd, /上限 8 条/);
-  assert.match(qaMd, /`≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/);
-  assert.match(qaMd, /5\+2\+1 \/ 粗范围 \/ 细分槽位 \/ 随机配额/);
-  assert.match(qaMd, /按「影响力 \+ 对用户的价值」从高到低排序/);
-  assert.match(qaMd, /严禁把当天最大突破埋在 #6/);
-  assert.match(qaMd, /每条资讯最多配 3 张/);
+  assert.match(qaMd, /双向钢人/);
   assert.match(qaMd, /单点打穿/);
   assert.match(qaMd, /视觉前置/);
-  assert.match(qaMd, /堆砌 ≥4 个跨模型\/跨方案对比数字/);
-  assert.match(qaMd, /没明显改变绝不硬掰说教/);
-  assert.match(qaMd, /反 AI 套话、中文去 AI 味黑名单与反标题党夸大/);
-  assert.match(qaMd, /……都在……，却很少……/);
-  assert.match(qaMd, /把……拆开看/);
-  assert.match(qaMd, /别问……，只看……/);
-  assert.match(qaMd, /震惊.*炸裂.*屠榜.*开创历史.*彻底颠覆/);
-  assert.match(qaMd, /AI 模板腔/);
-  assert.match(qaMd, /三端严禁露出幕后思考术语\/教条标签\/工程词\/百科点名/);
-  assert.match(qaMd, /斯坦福哲学百科 \/ 斯坦福百科 \/ SEP \/ 哲学百科全书/);
-  assert.match(qaMd, /按栏目独立卡片与单次主聊提醒能用/);
-  assert.match(qaMd, /hh-horizon:<issueId>:news/);
-  assert.match(qaMd, /hh-horizon:<issueId>:method/);
-  assert.match(qaMd, /与当日新闻解耦/);
-  assert.match(qaMd, /长期 Spec \/ Spec Diff/);
-  assert.match(qaMd, /goals_notify/);
-  assert.match(qaMd, /发生了什么：/);
-  assert.match(qaMd, /改变哪个判断：/);
-  assert.match(qaMd, /核验边界：/);
-  assert.match(qaMd, /难懂概念讲透：/);
-  assert.match(qaMd, /生活类比：/);
-  assert.match(qaMd, /硬凑拔高说教/);
-  assert.match(qaMd, /防审美疲劳/);
+  assert.match(qaMd, /ADHD/);
+  assert.match(qaMd, /≥4 对比数字必用图或 `<table>`/);
+  assert.match(qaMd, /去 AI 味/);
+  assert.match(qaMd, /hh-horizon:<I>:news/);
+  assert.match(qaMd, /禁要求主聊发「产物卡」\/`type: "artifacts"`/);
   assert.match(qaMd, /recentIssues/);
-  assert.match(qaMd, /goals_publish_progress\.cover/);
   assert.match(qaMd, /\.hz-hero/);
-  assert.doesNotMatch(qaMd, /--dr-|\.dr-/);
   assert.match(qaMd, /≤ 920 KiB/);
-  assert.match(qaMd, /禁止平均分抵消/);
+  assert.match(qaMd, /禁平均分抵消/);
   assert.match(qaMd, /绝不把同会话自评当成人类喜欢的证据/);
+  assert.match(qaMd, /局部失败绝不放弃整期/);
   assert.match(qaMd, /"checkedDimensions"/);
+  assert.doesNotMatch(qaMd, /--dr-|\.dr-/);
   assert.ok(
-    qaMd.indexOf('**N1**') < qaMd.indexOf('### A. 视觉、头图、内联 SVG 与封面准确性'),
+    qaMd.indexOf('**N1') < qaMd.indexOf('## 3. 视觉、封面与 Spec 快检'),
     'Binary reader-first QA gates must precede the technical/visual checklist',
   );
 

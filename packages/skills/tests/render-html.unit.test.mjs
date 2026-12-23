@@ -621,26 +621,26 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   const newsMetaPath = join(noteDir, 'drafts', 'news.meta.json');
   await writeFile(newsMetaPath, JSON.stringify(buildMeta('zh-CN', 'news')), 'utf8');
 
-  // 1) Clean 2-section news issue with hero + table + inline emphasis passes --strict cleanly
+  // 1) Clean 2-section news issue with hero + table + inline emphasis (>= 500 chars, avg >= 180) passes --strict cleanly
   const cleanSrc = join(noteDir, 'drafts', 'clean.src.html');
   const cleanOut = join(noteDir, 'issues', '2026-12-23-news.html');
   await writeFile(
     cleanSrc,
     `<article data-register="brief">
-  <h1>四小时储能成本跌破燃气调峰门槛</h1>
-  <p>公开调度与实测账本显示，2026 年电力储能经济性进入新拐点<cite data-ref="1.1"></cite>。</p>
+  <h1>四小时储能成本跌破燃气调峰门槛，跨省现货市场同步改用 15 分钟出清</h1>
+  <p>公开调度与实测账本显示，2026 年四小时电网级电池储能的平准化度电成本已系统性低于新建燃气调峰机组，同时跨省电力现货结算周期进一步缩短，直接影响储能电站收益测算与调度系统改造节奏<cite data-ref="1.1"></cite>。</p>
   <figure>
     <img data-local-src="note/drafts/fig.png" alt="成本曲线" />
     <figcaption>图 1：公开实测数据（来源：年度报告）。</figcaption>
   </figure>
   <section>
-    <h2>储能成本下探的真实动因</h2>
-    <p>核心变化在于 <mark>循环寿命提升</mark> 与 <strong>融资利差收窄</strong><cite data-ref="1.1"></cite>。</p>
-    <table><thead><tr><th scope="col">指标</th><th scope="col">数值</th></tr></thead><tbody><tr><td>LCOS</td><td>90</td></tr></tbody></table>
+    <h2>储能成本下探的真实动因：循环寿命与融资利差双降</h2>
+    <p>根据 2026 年度公开电力系统成本报告对北美与欧洲 42 座投运项目的复核，四小时级储能成本下降的核心动因并非单纯电芯降价，而是 <mark>等效满充循环寿命由 4000 次抬升至 6500 次</mark> 与 <strong>项目融资利差收窄 140 个基点</strong> 的叠加结果<cite data-ref="1.1"></cite>。对新建电网侧储能项目而言，投资回收期因此缩短近 1.8 年，过去依赖容量补贴才能打平的区域现已可单靠峰谷套利覆盖资本开支，工程团队在选型时应优先核对电芯衰减曲线与变流器可用率口径，而非只比较初始单瓦报价。</p>
+    <table><thead><tr><th scope="col">指标</th><th scope="col">2023 基线</th><th scope="col">2026 实测</th></tr></thead><tbody><tr><td>四小时 LCOS（USD/MWh）</td><td>152</td><td>90</td></tr><tr><td>平均日循环利用率</td><td>0.64</td><td>0.89</td></tr></tbody></table>
   </section>
   <section>
-    <h2>另一项独立调度协议更新</h2>
-    <p>新协议允许跨省现货市场以 <u>15 分钟粒度</u> 与 <span class="hz-wavy">实时出清</span> 结算<cite data-ref="1.2"></cite>。</p>
+    <h2>跨省现货市场切入 15 分钟实时出清周期</h2>
+    <p>同期发布的电网调峰实测数据附录显示，新调度协议允许跨省现货市场以 <u>15 分钟粒度</u> 与 <span class="hz-wavy">实时滚动出清</span> 完成结算，取代原有的小时级静态申报机制<cite data-ref="1.2"></cite>。这一机制变化显著放大了新能源出力骤降窗口内的短时价格信号，对配备快速自动响应控制器的电池储能与虚拟电厂尤为有利；但对于缺乏高频预测与毫秒级通信链路的旧电站，偏差考核罚金风险同步抬升，调度软件接口与预测模型刷新频率都需要提前升级。</p>
   </section>
 </article>`,
     'utf8',
@@ -661,14 +661,16 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.deepEqual(cleanRes.json.qaAudit.blocking, []);
   assert.deepEqual(cleanRes.json.qaAudit.warnings, []);
   assert.equal(cleanRes.json.qaAudit.metrics.slot, 'news');
+  assert.ok(cleanRes.json.qaAudit.metrics.bodyChars >= 500);
   assert.equal(cleanRes.json.qaAudit.metrics.sectionCount, 2);
+  assert.ok(cleanRes.json.qaAudit.metrics.avgSectionChars >= 180);
   assert.equal(cleanRes.json.qaAudit.metrics.imageCount, 1);
   assert.equal(cleanRes.json.qaAudit.metrics.hasHero, true);
   assert.equal(cleanRes.json.qaAudit.metrics.tableCount, 1);
   assert.equal(cleanRes.json.qaAudit.metrics.inlineEmphasisCount, 4);
   assert.ok(cleanRes.json.qaAudit.metrics.budgetPct > 0);
 
-  // 2) Blocking violations: scaffolding + SEP name-drop + Chinese AI clichés + hype + 1-section news
+  // 2) Blocking violations: scaffolding + SEP name-drop + Chinese AI clichés + hype + 1-section news + ERR_BODY_TOO_THIN
   const dirtySrc = join(noteDir, 'drafts', 'dirty.src.html');
   const dirtyOutDefault = join(noteDir, 'issues', 'dirty-default.html');
   const dirtyOutStrict = join(noteDir, 'issues', 'dirty-strict.html');
@@ -723,23 +725,24 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('斯坦福哲学百科')));
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('震惊')));
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('section')));
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
   await assert.rejects(access(dirtyOutStrict));
 
-  // 3) Advisory warnings (0 images + dense numeric paragraph + nested output path) pass even under --strict
+  // 3) Advisory warnings (0 images + dense numeric paragraph + nested output path) pass even under --strict when body is substantial
   const warnSrc = join(noteDir, 'drafts', 'warn.src.html');
   const warnNestedOut = join(noteDir, 'issues', '2026-12-23', 'news.html');
   await writeFile(
     warnSrc,
     `<article data-register="brief">
-  <h1>多模型推理成本与速度实测</h1>
-  <p>公开评测显示主流推理成本继续下行<cite data-ref="1.1"></cite>。</p>
+  <h1>多模型推理成本与开源编译后端实测变化</h1>
+  <p>公开评测显示主流推理服务成本与长上下文首字延迟继续下行，工程团队可以在不更换主力显卡集群的前提下压低并发推理预算，并重新审视自托管与商业接口之间的盈亏平衡点<cite data-ref="1.1"></cite>。</p>
   <section>
-    <h2>第一条：推理基准实测</h2>
-    <p>实测数据：模型 A 延迟 120ms 吞吐提升 2.3倍 准确率 88.4% 价格 $0.30 显存占用 24GB，模型 B 达 91.2% 耗时 185ms<cite data-ref="1.1"></cite>。</p>
+    <h2>第一条：推理基准与延迟实测表现</h2>
+    <p>实测数据：模型 A 延迟 120ms 吞吐提升 2.3倍 准确率 88.4% 价格 $0.30 显存占用 24GB，模型 B 达 91.2% 耗时 185ms<cite data-ref="1.1"></cite>。该组测试基于公开多轮编程与工具调用样本集跑出，核心差距来自 KV 缓存分块压缩与连续批处理调度策略，使得在 64 并发请求下尾部抖动大幅收窄，中小规模推理集群不再必须为峰值流量预留双倍显存冗余；业务团队在选型时，可以先按自身平均上下文长度与容忍延迟回放真实流量，再决定是否迁移主力模型。</p>
   </section>
   <section>
-    <h2>第二条：开源编译器发布</h2>
-    <p>社区发布了新的图融合后端，缩短了长上下文首字延迟<cite data-ref="1.2"></cite>。</p>
+    <h2>第二条：开源图融合推理编译器发布稳定版</h2>
+    <p>社区同步发布了新的图融合后端版本，将常见注意力与归一化算子合并为单一内核，显著缩短了 128K 长上下文场景下的首字响应时间<cite data-ref="1.2"></cite>。对于已部署自托管推理服务的团队，升级后无需重写上层路由或修改权重格式，即可在现有硬件上获得可观的吞吐余量，同时降低了多卡张量并行通信中的碎片同步开销；维护团队也补齐了回滚开关与算子正确性回归脚本，便于线上灰度验证与故障快速隔离。</p>
   </section>
 </article>`,
     'utf8',
@@ -761,4 +764,136 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('No images embedded')));
   assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('Dense numeric comparison')));
   assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('nested')));
+
+  // 4) Dedicated ERR_BODY_TOO_THIN negative & positive matrix across zh-CN / en and news / method
+  const thinNews3Zh = join(noteDir, 'drafts', 'thin-news3-zh.src.html');
+  await writeFile(
+    thinNews3Zh,
+    `<article data-register="brief">
+  <h1>简短三节新闻测试</h1>
+  <p>导语很短<cite data-ref="1.1"></cite>。</p>
+  <section><h2>第一条</h2><p>只有一句简短摘要<cite data-ref="1.1"></cite>。</p></section>
+  <section><h2>第二条</h2><p>也只有一句简短摘要<cite data-ref="1.2"></cite>。</p></section>
+  <section><h2>第三条</h2><p>第三条同样过于单薄<cite data-ref="2.1"></cite>。</p></section>
+</article>`,
+    'utf8',
+  );
+  const thinNews3Res = runRender([
+    '--src',
+    thinNews3Zh,
+    '--meta',
+    newsMetaPath,
+    '--out',
+    join(noteDir, 'issues', 'thin-news3-zh.html'),
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(thinNews3Res.status, 1);
+  assert.equal(thinNews3Res.json.code, 'ERR_QA_BLOCKED');
+  assert.ok(thinNews3Res.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+
+  const zhMethodMeta = join(noteDir, 'drafts', 'method-zh.meta.json');
+  const enMethodMeta = join(noteDir, 'drafts', 'method-en.meta.json');
+  const enNewsMeta = join(noteDir, 'drafts', 'news-en.meta.json');
+  await writeFile(zhMethodMeta, JSON.stringify(buildMeta('zh-CN', 'method')), 'utf8');
+  await writeFile(enMethodMeta, JSON.stringify(buildMeta('en', 'method')), 'utf8');
+  await writeFile(enNewsMeta, JSON.stringify(buildMeta('en', 'news')), 'utf8');
+
+  // Thin zh-CN method (< 900 chars) blocked
+  const thinMethodZh = join(noteDir, 'drafts', 'thin-method-zh.src.html');
+  await writeFile(
+    thinMethodZh,
+    `<article data-register="method"><h1>偏薄洞见</h1><p>简短导语<cite data-ref="1.1"></cite>。</p><section><h2>一节</h2><p>${'这是偏短的深度洞见测试段落，用来触发最小篇幅门禁校验。'.repeat(12)}</p></section></article>`,
+    'utf8',
+  );
+  const thinMethodZhRes = runRender([
+    '--src',
+    thinMethodZh,
+    '--meta',
+    zhMethodMeta,
+    '--out',
+    join(noteDir, 'issues', 'thin-method-zh.html'),
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(thinMethodZhRes.status, 1);
+  assert.ok(thinMethodZhRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+
+  // Thin en method (< 1500 chars) & thin en 3-section news (< 1200 chars) blocked
+  const thinMethodEn = join(noteDir, 'drafts', 'thin-method-en.src.html');
+  await writeFile(
+    thinMethodEn,
+    `<article data-register="method"><h1>Short Insight</h1><p>Brief lead<cite data-ref="1.1"></cite>.</p><section><h2>Only Section</h2><p>${'Short placeholder analysis without depth. '.repeat(15)}</p></section></article>`,
+    'utf8',
+  );
+  const thinMethodEnRes = runRender([
+    '--src',
+    thinMethodEn,
+    '--meta',
+    enMethodMeta,
+    '--out',
+    join(noteDir, 'issues', 'thin-method-en.html'),
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(thinMethodEnRes.status, 1);
+  assert.ok(thinMethodEnRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+
+  const thinNewsEn = join(noteDir, 'drafts', 'thin-news-en.src.html');
+  await writeFile(
+    thinNewsEn,
+    `<article data-register="brief"><h1>Short News</h1><p>Brief lead<cite data-ref="1.1"></cite>.</p><section><h2>One</h2><p>Short item one.</p></section><section><h2>Two</h2><p>Short item two.</p></section><section><h2>Three</h2><p>Short item three.</p></section></article>`,
+    'utf8',
+  );
+  const thinNewsEnRes = runRender([
+    '--src',
+    thinNewsEn,
+    '--meta',
+    enNewsMeta,
+    '--out',
+    join(noteDir, 'issues', 'thin-news-en.html'),
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(thinNewsEnRes.status, 1);
+  assert.ok(thinNewsEnRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+
+  // Substantial zh-CN method (>= 900 chars) passes --strict cleanly
+  const richMethodZh = join(noteDir, 'drafts', 'rich-method-zh.src.html');
+  await writeFile(
+    richMethodZh,
+    `<article data-register="method">
+  <h1>评估多步智能体时，为什么单次基准分数会系统性掩盖长链路失效</h1>
+  <p>在真实生产排障与代码修改任务中，智能体真正拉垮交付体验的往往不是单轮回答准确率，而是跨多轮工具调用后的错误放大与上下文污染<cite data-ref="2.1"></cite>。</p>
+  <section>
+    <h2>从单步准确率到端到端成功率的乘法衰减</h2>
+    <p>${'如果单个工具调用步骤的稳定率是九成，连续串联八步且缺乏中间断言检查时，整条任务一次跑通的概率就会跌破五成。工程团队在选型或调优智能体时，不能只看单轮问答基准，而应把核心链路拆成可观测的检查点，并针对高频失败环节引入确定性脚本护栏与结构化回执。'.repeat(5)}<cite data-ref="1.1"></cite></p>
+  </section>
+  <section>
+    <h2>工程落地中的三项架构取舍与对比表</h2>
+    <p>${'在上下文预算与延迟约束下，团队需要在全量回放历史消息、按阶段压缩摘要以及把校验下沉到本地确定性脚本之间做取舍。把格式、篇幅与路径边界交给确定性工具验收后，主模型可以把注意力集中在复杂推理与一手证据整合上，显著降低返工成本与隐性令牌浪费。'.repeat(5)}<cite data-ref="2.1"></cite></p>
+    <table><thead><tr><th scope="col">策略</th><th scope="col">失败拦截时机</th><th scope="col">令牌开销</th></tr></thead><tbody><tr><td>纯提示词约束</td><td>发布后人工抽查</td><td>高</td></tr><tr><td>确定性脚本门禁</td><td>编译前即时拦截</td><td>低</td></tr></tbody></table>
+  </section>
+</article>`,
+    'utf8',
+  );
+  const richMethodZhRes = runRender([
+    '--src',
+    richMethodZh,
+    '--meta',
+    zhMethodMeta,
+    '--out',
+    join(noteDir, 'issues', '2026-12-23-method.html'),
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(richMethodZhRes.status, 0, JSON.stringify(richMethodZhRes.json));
+  assert.equal(richMethodZhRes.json.qaAudit.passed, true);
+  assert.ok(richMethodZhRes.json.qaAudit.metrics.bodyChars >= 900);
+  assert.equal(richMethodZhRes.json.qaAudit.metrics.tableCount, 1);
 });

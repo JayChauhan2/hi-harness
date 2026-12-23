@@ -357,15 +357,57 @@ test('fetchImage saves fitting PNG directly and resizes/compresses large PNG to 
     // Ensure no leftover temp files in drafts/2026-12-23
     const entries = await readdir(join(dir, 'note', 'drafts', '2026-12-23'));
     assert.deepEqual(entries.sort(), ['hero.jpg', 'story-1.png']);
+
+    // Automatic cross-format PNG -> JPEG fallback when PNG > maxBytes with --out ending in .png
+    const fallbackRes = await fetchImage({
+      url: 'https://cdn.example.org/huge-diagram.png',
+      out: 'note/drafts/2026-12-23/diagram.png',
+      dir,
+      issueId: '2026-12-23',
+      maxWidth: 960,
+      maxBytes: 90_000,
+      fetchImpl: async () => makeResponse(bigPng, 200, { 'content-type': 'image/png' }),
+    });
+    assert.equal(fallbackRes.ok, true);
+    assert.equal(fallbackRes.resized, true);
+    assert.equal(fallbackRes.mime, 'image/jpeg');
+    assert.equal(fallbackRes.relPath, 'note/drafts/2026-12-23/diagram.jpg');
+    assert.ok(fallbackRes.bytes <= 90_000);
+    const fbBytes = await readFile(fallbackRes.out);
+    assert.equal(sniffImageMime(fbBytes), 'image/jpeg');
   }
+
+  // Never reject an image that already fits bytes <= maxBytes even when width > maxWidth and resizers are unavailable
+  const wideSmallPng = makePng(1688, 856, false);
+  assert.ok(
+    wideSmallPng.byteLength <= 180_000,
+    `Expected smooth 1688x856 PNG <= 180 KiB, got ${wideSmallPng.byteLength}`,
+  );
+  const wideFitRes = await fetchImage({
+    url: 'https://cdn.example.org/wide-chart.png',
+    out: 'note/drafts/2026-12-23/wide-chart.png',
+    dir,
+    issueId: '2026-12-23',
+    maxWidth: 1440,
+    maxBytes: 180_000,
+    sipsPath: '/nonexistent/sips',
+    ffmpegPath: '/nonexistent/ffmpeg',
+    fetchImpl: async () => makeResponse(wideSmallPng, 200, { 'content-type': 'image/png' }),
+  });
+  assert.equal(wideFitRes.ok, true);
+  assert.equal(wideFitRes.resized, false);
+  assert.equal(wideFitRes.width, 1688);
+  assert.equal(wideFitRes.height, 856);
+  assert.equal(wideFitRes.mime, 'image/png');
+  assert.equal(wideFitRes.bytes, wideSmallPng.byteLength);
 });
 
 test('fetchImageBatch scales auto-budget across batch sizes, tolerates partial failures, and supports --batch file & stdin', async (t) => {
-  assert.deepEqual(resolveBatchAutoBudget(1), { maxBytes: 110_000, maxWidth: 1080 });
-  assert.deepEqual(resolveBatchAutoBudget(5), { maxBytes: 110_000, maxWidth: 1080 });
-  assert.deepEqual(resolveBatchAutoBudget(6), { maxBytes: 50_000, maxWidth: 840 });
-  assert.deepEqual(resolveBatchAutoBudget(12), { maxBytes: 50_000, maxWidth: 840 });
-  assert.deepEqual(resolveBatchAutoBudget(13), { maxBytes: 35_000, maxWidth: 760 });
+  assert.deepEqual(resolveBatchAutoBudget(1), { maxBytes: 180_000, maxWidth: 1440 });
+  assert.deepEqual(resolveBatchAutoBudget(5), { maxBytes: 180_000, maxWidth: 1440 });
+  assert.deepEqual(resolveBatchAutoBudget(6), { maxBytes: 90_000, maxWidth: 960 });
+  assert.deepEqual(resolveBatchAutoBudget(12), { maxBytes: 90_000, maxWidth: 960 });
+  assert.deepEqual(resolveBatchAutoBudget(13), { maxBytes: 45_000, maxWidth: 760 });
 
   const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-img-batch-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
@@ -397,7 +439,7 @@ test('fetchImageBatch scales auto-budget across batch sizes, tolerates partial f
   assert.equal(res.requested, 6);
   assert.equal(res.succeeded, 5);
   assert.equal(res.failed, 1);
-  assert.deepEqual(res.autoBudget, { maxBytes: 50_000, maxWidth: 840 });
+  assert.deepEqual(res.autoBudget, { maxBytes: 90_000, maxWidth: 960 });
   assert.equal(res.results[5].ok, false);
   assert.equal(res.results[5].code, 'ERR_HTTP_STATUS');
   await access(join(dir, 'note/drafts/2026-12-23/img-0.png'));

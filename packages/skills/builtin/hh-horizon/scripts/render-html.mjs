@@ -1483,11 +1483,22 @@ function visibleTextNoSvgOrCite(node) {
   return node.children.map(visibleTextNoSvgOrCite).join('');
 }
 
+function visibleBodyText(node) {
+  if (node.type === 'text') return node.text;
+  if (node.ns === 'svg' || node.name === 'figcaption' || node.name === 'cite') return '';
+  return node.children.map(visibleBodyText).join('');
+}
+
+function normalizedCharLen(text) {
+  return text.replace(/\s+/g, ' ').trim().length;
+}
+
 function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
   const blocking = [];
   const warnings = [];
 
   let sectionCount = 0;
+  let sectionBodyCharsTotal = 0;
   let imageCount = 0;
   let tableCount = 0;
   let svgCount = 0;
@@ -1520,8 +1531,10 @@ function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
 
   function countAst(node) {
     if (node.type !== 'element') return;
-    if (node.name === 'section') {
+    if (node.name === 'h2') {
       sectionCount += 1;
+    } else if (node.name === 'section') {
+      sectionBodyCharsTotal += normalizedCharLen(visibleBodyText(node));
       inspectSectionFlags(node);
     } else if (node.name === 'img') {
       imageCount += 1;
@@ -1540,6 +1553,10 @@ function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
     for (const c of node.children) countAst(c);
   }
   countAst(article);
+
+  const bodyChars = normalizedCharLen(visibleBodyText(article));
+  const avgSectionChars = sectionCount > 0 ? Math.round(sectionBodyCharsTotal / sectionCount) : 0;
+  const isZh = meta.lang.toLowerCase().startsWith('zh');
 
   const visibleCombined = `${typeof meta.title === 'string' ? meta.title : ''}\n${visibleTextNoSvgOrCite(article)}`;
 
@@ -1579,6 +1596,29 @@ function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
     );
   }
 
+  // 5) Deterministic body substance floor (ERR_BODY_TOO_THIN)
+  if (meta.slot === 'news') {
+    const minMulti = isZh ? 800 : 1200;
+    const minShort = isZh ? 500 : 700;
+    const minAvg = isZh ? 180 : 280;
+    if (
+      (sectionCount >= 3 && bodyChars < minMulti) ||
+      (sectionCount <= 2 && bodyChars < minShort) ||
+      (sectionCount >= 2 && avgSectionChars < minAvg)
+    ) {
+      blocking.push(
+        `ERR_BODY_TOO_THIN: News body is too thin (bodyChars=${bodyChars}, sectionCount=${sectionCount}, avgSectionChars=${avgSectionChars}; thresholds: >=${sectionCount >= 3 ? minMulti : minShort} chars and avgSectionChars>=${minAvg}). Expand concrete mechanism, primary benchmarks/numbers (or a comparison <table>), and engineering/product impact from the fetched primary sources.`,
+      );
+    }
+  } else if (meta.slot === 'method') {
+    const minMethod = isZh ? 900 : 1500;
+    if (bodyChars < minMethod) {
+      blocking.push(
+        `ERR_BODY_TOO_THIN: Deep-insight body is too thin (bodyChars=${bodyChars}; minimum ${minMethod} chars). Expand the concrete scenario, mechanism/tradeoffs, actionable guidance, and add an inline <svg> diagram or comparison <table>.`,
+      );
+    }
+  }
+
   // Advisory warnings (non-blocking even under --strict)
   if (meta.slot === 'news' && imageCount === 0) {
     warnings.push('No images embedded in news issue; check fetch-article.mjs image candidates');
@@ -1600,7 +1640,9 @@ function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
     warnings,
     metrics: {
       slot: meta.slot,
+      bodyChars,
       sectionCount,
+      avgSectionChars,
       imageCount,
       hasHero: Boolean(heroFigureNode),
       tableCount,
@@ -1679,7 +1721,7 @@ Minimal meta.json:
   {"lang":"zh-CN","issueId":"2026-12-23","slot":"news","title":"...","publishedDate":"2026-12-23","readingMinutes":4,"items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"title":"...","url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
 
 Output JSON (stdout):
-  {"ok":true,"out":"/abs/out.html","bytes":12345,"register":"brief","lang":"zh-CN","citationCount":1,"evidenceRefs":["https://..."],"qaAudit":{"passed":true,"blocking":[],"warnings":[],"metrics":{"slot":"news","sectionCount":2,"imageCount":1,"hasHero":true,"tableCount":0,"svgCount":0,"inlineEmphasisCount":2,"bytes":12345,"budgetPct":1.3}}}
+  {"ok":true,"out":"/abs/out.html","bytes":12345,"register":"brief","lang":"zh-CN","citationCount":1,"evidenceRefs":["https://..."],"qaAudit":{"passed":true,"blocking":[],"warnings":[],"metrics":{"slot":"news","bodyChars":1620,"sectionCount":4,"avgSectionChars":380,"imageCount":2,"hasHero":true,"tableCount":1,"svgCount":1,"inlineEmphasisCount":4,"bytes":12345,"budgetPct":1.3}}}
 `;
 
 async function main() {

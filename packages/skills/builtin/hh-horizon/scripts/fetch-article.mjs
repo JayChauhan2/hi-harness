@@ -11,7 +11,7 @@ const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_REDIRECT_HOPS = 3;
 const MAX_BATCH_URLS = 12;
 const DEFAULT_CONCURRENCY = 5;
-const DEFAULT_MAX_CHARS = 3200;
+const DEFAULT_MAX_CHARS = 7500;
 const MAX_IMAGES_PER_ARTICLE = 5;
 
 const SENSITIVE_QUERY_KEYS = new Set([
@@ -61,7 +61,7 @@ Flags:
   --dir <goalDir>         Goal workspace directory (default: cwd).
   --save-dir <rel-dir>    Optional. Save clean extracted text per article to <rel-dir>/<idx>-<slug>.txt.
   --out <rel-file>        Optional. Write full JSON manifest to file and print compact summary to stdout.
-  --max-chars <200..20000> Max cleaned readable chars per article (default: 3200).
+  --max-chars <200..20000> Max cleaned readable chars per article (default: 7500).
   --help, -h              Print this help and exit 0.
 
 Features & Guardrails:
@@ -512,13 +512,142 @@ function extractPublishedAt(html, meta) {
   return null;
 }
 
+const NOISY_BLOCK_TAGS = new Set([
+  'script',
+  'style',
+  'noscript',
+  'template',
+  'svg',
+  'nav',
+  'header',
+  'footer',
+  'aside',
+  'form',
+  'button',
+  'iframe',
+]);
+
+const NOISY_ROLE_RE =
+  /\brole\s*=\s*(?:"(?:navigation|banner|contentinfo|complementary|search|menu)"|'(?:navigation|banner|contentinfo|complementary|search|menu)')/i;
+
+const NOISY_CONTAINER_ATTR_RE =
+  /\b(?:class|id)\s*=\s*(?:"[^"]*\b(?:navbar|nav-bar|topbar|top-nav|site-nav|main-nav|header-nav|subnav|breadcrumb|breadcrumbs|cookie-banner|footer-nav|nav-menu|site-header|site-footer)\b[^"]*"|'[^']*\b(?:navbar|nav-bar|topbar|top-nav|site-nav|main-nav|header-nav|subnav|breadcrumb|breadcrumbs|cookie-banner|footer-nav|nav-menu|site-header|site-footer)\b[^']*')/i;
+
+const JSON_GARBAGE_MARKER_RE =
+  /(?:chat_template_jinja|__NEXT_DATA__|__NUXT__|self\.__next_f|window\.__INITIAL_STATE__|window\.__PRELOADED_STATE__|"eos_token"\s*:|"bos_token"\s*:)/;
+
+function findTagEndQuoteAware(html, startIdx) {
+  const len = html.length;
+  let j = startIdx + 1;
+  let quote = '';
+  while (j < len) {
+    const ch = html[j];
+    if (quote) {
+      if (ch === quote) quote = '';
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (ch === '>') {
+      return j;
+    }
+    j += 1;
+  }
+  return -1;
+}
+
+function stripHtmlTagsSafe(html) {
+  let out = '';
+  const len = html.length;
+  let i = 0;
+  while (i < len) {
+    if (html[i] === '<' && i + 1 < len && /[a-zA-Z/!?]/.test(html[i + 1])) {
+      const end = findTagEndQuoteAware(html, i);
+      if (end !== -1) {
+        i = end + 1;
+        continue;
+      }
+    }
+    out += html[i];
+    i += 1;
+  }
+  return out;
+}
+
 function stripNoisyBlocks(html) {
-  return html
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(
-      /<(script|style|noscript|svg|nav|footer|header|aside|form|button|iframe|template)\b[^>]*>[\s\S]*?<\/\1>/gi,
-      ' ',
-    );
+  const noComments = html.replace(/<!--[\s\S]*?-->/g, '');
+  let out = '';
+  const len = noComments.length;
+  let i = 0;
+  // Stack of noisy blocks currently being skipped (supports nested same-tag containers cleanly)
+  const skipStack = [];
+
+  while (i < len) {
+    if (noComments[i] === '<' && i + 1 < len && /[a-zA-Z/]/.test(noComments[i + 1])) {
+      const isClose = noComments[i + 1] === '/';
+      let nameStart = isClose ? i + 2 : i + 1;
+      let nameEnd = nameStart;
+      while (nameEnd < len && /[a-zA-Z0-9:-]/.test(noComments[nameEnd])) nameEnd += 1;
+      const tagName = noComments.slice(nameStart, nameEnd).toLowerCase();
+      const tagEnd = findTagEndQuoteAware(noComments, i);
+      if (tagName && tagEnd !== -1) {
+        const rawTag = noComments.slice(i, tagEnd + 1);
+        const selfClosing = !isClose && /\/\s*>$/.test(rawTag);
+
+        if (skipStack.length > 0) {
+          const top = skipStack[skipStack.length - 1];
+          if (isClose && tagName === top) {
+            skipStack.pop();
+            if (skipStack.length === 0) out += ' ';
+          } else if (!isClose && !selfClosing && tagName === top) {
+            skipStack.push(tagName);
+          }
+          i = tagEnd + 1;
+          continue;
+        }
+
+        if (!isClose && !selfClosing) {
+          const isNoisyTag = NOISY_BLOCK_TAGS.has(tagName);
+          const isNoisyContainer =
+            (tagName === 'div' || tagName === 'ul' || tagName === 'section') &&
+            (NOISY_ROLE_RE.test(rawTag) || NOISY_CONTAINER_ATTR_RE.test(rawTag));
+          if (isNoisyTag || isNoisyContainer) {
+            // Raw text tags (script/style/noscript/template) jump straight to their matching close tag
+            if (
+              tagName === 'script' ||
+              tagName === 'style' ||
+              tagName === 'noscript' ||
+              tagName === 'template'
+            ) {
+              const closeRe = new RegExp(`<\\/${tagName}\\s*>`, 'i');
+              const rest = noComments.slice(tagEnd + 1);
+              const cm = closeRe.exec(rest);
+              i = cm ? tagEnd + 1 + cm.index + cm[0].length : len;
+              out += ' ';
+              continue;
+            }
+            skipStack.push(tagName);
+            i = tagEnd + 1;
+            continue;
+          }
+        }
+        out += rawTag;
+        i = tagEnd + 1;
+        continue;
+      }
+    }
+    if (skipStack.length === 0) out += noComments[i];
+    i += 1;
+  }
+  return out;
+}
+
+function isJsonOrTemplateGarbageLine(line) {
+  if (JSON_GARBAGE_MARKER_RE.test(line)) return true;
+  if (line.length >= 160) {
+    const jsonKeyMatches = line.match(/(?:\\?"[a-zA-Z0-9_.-]{1,40}\\?"\s*:)/g);
+    if (jsonKeyMatches && jsonKeyMatches.length >= 4) return true;
+    if (/\{%-?[\s\S]*?-?%\}/.test(line) && /\\n|\\t|eos_token|bos_token/.test(line)) return true;
+  }
+  return false;
 }
 
 function htmlFragmentToText(fragment) {
@@ -528,15 +657,13 @@ function htmlFragmentToText(fragment) {
   s = s.replace(/<h([1-6])\b[^>]*>([\s\S]*?)<\/h\1>/gi, (_, _lvl, inner) => `\n\n## ${inner}\n`);
   // Convert list items
   s = s.replace(/<li\b[^>]*>([\s\S]*?)<\/li>/gi, (_, inner) => `\n- ${inner}`);
-  // Convert tables row by row preserving numbers
+  // Convert tables row by row preserving numbers as compact Markdown pipe rows
   s = s.replace(/<tr\b[^>]*>([\s\S]*?)<\/tr>/gi, (_, rowInner) => {
     const cells = [];
     const cellRe = /<t[hd]\b[^>]*>([\s\S]*?)<\/t[hd]>/gi;
     let cm;
     while ((cm = cellRe.exec(rowInner)) !== null) {
-      const cellText = decodeEntities(cm[1].replace(/<[^>]+>/g, ''))
-        .replace(/\s+/g, ' ')
-        .trim();
+      const cellText = decodeEntities(stripHtmlTagsSafe(cm[1])).replace(/\s+/g, ' ').trim();
       cells.push(cellText);
     }
     return cells.length > 0 ? `\n| ${cells.join(' | ')} |` : '\n';
@@ -544,13 +671,16 @@ function htmlFragmentToText(fragment) {
   // Preserve block boundaries
   s = s.replace(/<br\s*\/?>/gi, '\n');
   s = s.replace(
-    /<\/?(?:p|div|section|article|main|blockquote|figcaption|figure|table|thead|tbody|ul|ol|pre|hr)\b[^>]*>/gi,
+    /<\/?(?:p|div|section|article|main|blockquote|figcaption|figure|table|thead|tbody|ul|ol|pre|hr)\b(?:[^>"']|"[^"]*"|'[^']*')*>/gi,
     '\n',
   );
-  // Strip remaining inline tags without inserting stray spaces
-  s = s.replace(/<[^>]+>/g, '');
+  // Quote-aware strip of all remaining tags (prevents data-props="... &lt;|endoftext|> ..." leaks)
+  s = stripHtmlTagsSafe(s);
   s = decodeEntities(s);
-  const lines = s.split(/\r?\n/).map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim());
+  const lines = s
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
+    .filter((line) => !line || !isJsonOrTemplateGarbageLine(line));
   const compact = [];
   let emptyRun = 0;
   for (const line of lines) {

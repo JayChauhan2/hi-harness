@@ -42,6 +42,7 @@ test('fetch-article supports --help / -h cleanly and enforces simplified HTTPS &
     '--save-dir',
     '--out',
     '--max-chars',
+    '7500',
     'aihot.news',
   ]) {
     assert.ok(help.includes(needle), `fetch-article --help missing "${needle}"`);
@@ -176,6 +177,32 @@ test('extractArticleFromHtml and extractImagesFromHtml preserve tables, captions
     extractAihotPrimaryLink(aihotHtml, 'https://aihot.news/items/xyz'),
     'https://primary.example.org/release-notes',
   );
+
+  // Verify HF data-props containing literal ">" + chat_template_jinja, navbar menus, and >3200-char benchmarks up to 7500 default
+  const paddedIntro =
+    'Detailed engineering breakdown covering looped transformer layers, KV-cache reuse, and production latency profiling. '.repeat(
+      35,
+    );
+  const hfAndNavHtml = `<!doctype html><html><body>
+    <div class="navbar"><a href="/">Home</a><a href="/news">News</a><a href="/mobile">Mobile</a></div>
+    <div role="navigation"><ul><li>Menu A</li><li>Menu B</li></ul></div>
+    <div data-target="ModelCard" data-props="{&quot;eos_token&quot;:&quot;&lt;|endoftext|>&quot;,&quot;chat_template_jinja&quot;:&quot;[gMASK]&lt;sop>\\n{%- if reasoning_effort -%}...&quot;}"></div>
+    <main>
+      <h1>GLM-5.4 Architecture &amp; Benchmarks</h1>
+      <p>${paddedIntro}</p>
+      <table>
+        <tr><th>Model</th><th>SWE-bench</th><th>TPS</th></tr>
+        <tr><td>GLM-5.4</td><td>78.2%</td><td>142</td></tr>
+      </table>
+    </main>
+  </body></html>`;
+  const hfExtracted = extractArticleFromHtml(
+    hfAndNavHtml,
+    'https://huggingface.co/zai-org/GLM-5.4',
+  );
+  assert.ok(hfExtracted.charCount > 3200 && hfExtracted.charCount <= 7500);
+  assert.match(hfExtracted.text, /\| GLM-5\.4 \| 78\.2% \| 142 \|/);
+  assert.doesNotMatch(hfExtracted.text, /chat_template_jinja|eos_token|Menu A|Mobile/);
 });
 
 test('fetchArticlesBatch enforces T2 lock, redirect URL safety, AIHOT resolution/fallback, JS-shell detection, and --save-dir/--out', async (t) => {
