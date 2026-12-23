@@ -103,6 +103,16 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /note\/issues\/<issueId>-cover\.<ext>/);
   assert.match(doc.content, /\.hz-hero/);
   assert.match(doc.content, /排除软广与厂商自吹/);
+  assert.match(doc.content, /全源同尺、交叉印证、反震惊体、不盲从官博/);
+  assert.match(doc.content, /多信源交叉印证/);
+  assert.match(doc.content, /≥2 类独立信源交叉印证/);
+  assert.match(doc.content, /搬运\/翻译同一厂商 PR 只算单源/);
+  assert.match(doc.content, /绝不「发一篇就看一个」/);
+  assert.match(doc.content, /Daily Papers/);
+  assert.match(doc.content, /当天无达标论文则一篇不选/);
+  assert.match(doc.content, /震惊.*打破.*开创.*炸裂.*屠榜/);
+  assert.match(doc.content, /开创历史/);
+  assert.match(doc.content, /彻底颠覆/);
   assert.match(doc.content, /OpenAI \/ Anthropic \/ DeepSeek \/ Google DeepMind \/ Gemini/);
   assert.match(doc.content, /目标 3 条/);
   assert.match(doc.content, /至少 2 条不同事件/);
@@ -110,6 +120,10 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.doesNotMatch(doc.content, /`类比失效边界`/);
   assert.match(doc.content, /深度洞见/);
   assert.match(doc.content, /Deep Insight/);
+  assert.match(doc.content, /暂不调用 `invoke_subagent` 或子代理执行 QA/);
+  assert.match(doc.content, /180s 空闲超时/);
+  assert.match(doc.content, /严禁读取编译后的 Base64 `\*\.html`/);
+  assert.match(doc.content, /card\.json/);
   assert.match(doc.content, /建议 30 字内/);
   assert.match(doc.content, /首屏禁区/);
   assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
@@ -170,8 +184,17 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   const sourcesMd = await readSkillFile(workspace, 'hh-horizon', 'sources.md', {
     source: 'builtin',
   });
-  assert.match(sourcesMd, /选源底线：排除软广与利益相关厂商自吹/);
+  assert.match(sourcesMd, /选源底线（排软广、反震惊体、全源同尺/);
   assert.match(sourcesMd, /严格排除软广/);
+  assert.match(sourcesMd, /多信源交叉印证原则/);
+  assert.match(sourcesMd, /≥ 2 类独立信源交叉印证/);
+  assert.match(sourcesMd, /严拒伪印证/);
+  assert.match(sourcesMd, /高门槛单源例外/);
+  assert.match(sourcesMd, /绝不「发一篇就看一个」/);
+  assert.match(sourcesMd, /商业合作 PR/);
+  assert.match(sourcesMd, /70 个技巧/);
+  assert.match(sourcesMd, /当天无达标论文则一篇不选/);
+  assert.match(sourcesMd, /震惊.*打破.*开创.*炸裂.*屠榜.*彻底颠覆/);
   assert.match(sourcesMd, /权威研究机构一手源/);
   assert.match(sourcesMd, /中英文双语源兼备与按语言偏好侧重/);
   assert.match(sourcesMd, /中文读者（`zh-\*`）/);
@@ -277,6 +300,16 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     source: 'builtin',
   });
   assert.match(qaMd, /先遮住附件/);
+  assert.match(qaMd, /当前暂不调用 `invoke_subagent` 或任何子代理/);
+  assert.match(qaMd, /180s `runtime_timeout`/);
+  assert.match(qaMd, /card\.json/);
+  assert.match(qaMd, /news\.src\.html/);
+  assert.match(qaMd, /method\.src\.html/);
+  assert.match(
+    qaMd,
+    /严禁在 QA 中 `read_file` 读取 400KB\+ 已编译内嵌 Base64 图片的 `\.html` 成品/,
+  );
+  assert.doesNotMatch(qaMd, /优先独立异步 subagent/);
   for (const gate of ['**N1**', '**N2**', '**N3**', '**M1**', '**C1**', '**C2**']) {
     assert.ok(qaMd.includes(gate), `playbooks/qa-review.md must define binary gate ${gate}`);
   }
@@ -284,7 +317,16 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /打破了哪个认知边界\/盲区/);
   assert.match(qaMd, /时效与复核谨慎/);
   assert.match(qaMd, /热点覆盖、反软广、双语匹配与防重/);
+  assert.match(qaMd, /多信源交叉印证核验/);
+  assert.match(qaMd, /≥2 类独立信源交叉印证/);
+  assert.match(qaMd, /单源厂商 PR/);
   assert.match(qaMd, /软广 \/ 利益相关厂商推广硬拒稿/);
+  assert.match(qaMd, /官博同样不盲从（绝不「发一篇就看一个」）/);
+  assert.match(qaMd, /商业合作 PR/);
+  assert.match(qaMd, /常规盘点/);
+  assert.match(qaMd, /窄场景 \+1% 基准微调/);
+  assert.match(qaMd, /震惊 \/ 打破 \/ 开创 \/ 炸裂 \/ 屠榜 \/ 彻底颠覆/);
+  assert.match(qaMd, /无达标论文则一篇不选/);
   assert.match(qaMd, /语言偏好/);
   assert.match(qaMd, /ledger\.mjs lookup/);
   assert.match(qaMd, /priorId/);
@@ -297,7 +339,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /反晦涩比喻/);
   assert.match(qaMd, /内容形态与自然解读/);
   assert.match(qaMd, /没明显改变绝不硬掰说教/);
-  assert.match(qaMd, /反 AI 套话与高密度表达/);
+  assert.match(qaMd, /反 AI 套话、反标题党夸大与高密度表达/);
+  assert.match(qaMd, /震惊.*炸裂.*屠榜.*开创历史.*彻底颠覆/);
   assert.match(qaMd, /AI 模板腔/);
   assert.match(qaMd, /三端严禁露出幕后思考术语\/教条标签\/工程词/);
   assert.match(qaMd, /卡片与主聊提醒能用/);

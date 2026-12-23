@@ -2,11 +2,14 @@
 
 `hh-horizon` 面向高价值、与读者判断直接相关的知识输入，**绝不仅限于 AI 或单一技术圈**。选题始终遵循活的内容 Spec（`note/preferences.md` + `note/sources.md`），先看读者需求再按预算从六大领域基线池抽样扫源，并回溯一手原文核实事实。
 
-> **选源底线：排除软广与利益相关厂商自吹（全领域 / 全语言适用）**
+> **选源底线（排软广、反震惊体、全源同尺；全领域 / 全语言适用）**
 >
 > - **默认源池剔除商业 SaaS / 云 / 基础设施厂商产品博客**：不将利益相关商业厂商的功能更新与卖货博客纳入默认轮询池；仅当用户在 `note/sources.md` 中明确点名要求时才纳入。
-> - **媒体聚合与官方博客同样严拒软广与水稿**：即便在中文媒体聚合（新智元、量子位、机器之心、极客公园、少数派等）及研究机构官方博客中，也**严格排除软广、商单、带货/返利推荐、公关通稿、融资软文、常规小功能宣传与未经独立佐证的厂商自吹**。
-> - **聚焦高价值与高影响力进展**：优先重磅发布、权威研究论文、可复核基准突破、深度工程/架构事故复盘，以及经独立来源交叉佐证的行业拐点变化。
+> - **Daily Papers 与论文/技术聚合（HF Daily Papers、HN、Techmeme 等）**：只选真正重要、高影响力的工作（架构/能力/成本的实质突破，或可验证的工程范式演进）；高 `upvotes` 或夸张宣称不等于高价值，拒收窄场景基准微调、+1% 增量水文与“首次/颠覆”噱头——**当天无达标论文则一篇不选**。
+> - **科技媒体与聚合（量子位、新智元、机器之心、极客公园、少数派等）**：主动剥离「震惊」「打破」「开创」「炸裂」「屠榜」「彻底颠覆」等标题党形容词，只按剥去情绪修饰后的底层一手核验事实判断价值，**严格排除软广、商单、带货/返利推荐、公关通稿、融资软文与未经独立佐证的厂商自吹**。
+> - **顶级研究机构官方博客（OpenAI、Google DeepMind / AI / Research、Anthropic、DeepSeek 等）**：**绝不「发一篇就看一个」**。官博同样会发商业合作 PR、企业销售推广、办公室开业、活动/政策通告、“70 个技巧”类常规盘点或无实质技术突破的例行更新；一律使用完全相同的实质影响硬标尺筛选，只收真正有技术深度、干货或实质突破的文章，跳过官博水稿与软公关。
+> - **多信源交叉印证原则（区分真热点与单源 PR）**：扫完候选后按底层事件归并，优先入选被 **≥ 2 类独立信源交叉印证**的事件（如官方研究发布 + HN / Techmeme / Simon Willison 独立讨论，或开源论文/代码仓 + 独立中英文社区跟进）。**严拒伪印证**：多家媒体同步搬运或翻译同一份厂商公关通稿仍只算 **1 个单一信源**，不算独立交叉印证。**高门槛单源例外**：仅当事件属刚发布的重磅一手突破（数小时内尚未扩散）或罕见高干货跨界一手长文时才允许单源入选；多条 `news` 中多数条目应具备独立多信源交叉印证。
+> - **自有成稿克制口吻**：无论选源来自何处，面向读者的标题、动态卡片与正文均严禁使用「震惊」「炸裂」「屠榜」「开创历史」「彻底颠覆」等标题党夸大词，保持克制、实事求是的高信噪表达。
 
 ## 1. 先看读者，再扫当天
 
@@ -34,16 +37,16 @@
 
 ### 1) 大模型 & AI 前沿
 
-- **权威研究机构一手源（仅抓重磅发布、技术报告、权威研究与核心工程文章，仍跳过常规商业 PR）**：
+- **权威研究机构一手源（绝不「发一篇就看一个」；同尺严选，仅抓有真实技术深度或实质突破的重磅发布、技术报告与权威研究，跳过商业合作 PR、企业推广、活动通告与常规技巧盘点）**：
   - OpenAI：`https://openai.com/news/rss.xml`（RSS，兼容 `openai.com/blog/rss.xml`）
   - Google DeepMind：`https://deepmind.google/blog/rss.xml`（RSS）
   - Google Research：`https://research.google/blog/rss/`（RSS）
   - Google AI / Gemini：`https://blog.google/innovation-and-ai/technology/ai/rss/`（RSS）
   - Anthropic（无官方 RSS；核查重磅发布、研究报告与核心工程长文时用浏览器辅助直读或一手核验）：`https://www.anthropic.com/news`、`https://www.anthropic.com/engineering`、`https://www.anthropic.com/research`
   - DeepSeek（无官方 RSS；核查模型发布与重大更新时用浏览器辅助直读或一手核验）：`https://api-docs.deepseek.com/zh-cn/updates`、`https://api-docs.deepseek.com/updates`、`https://github.com/deepseek-ai`
-  - Hugging Face Daily Papers（官方 JSON API，由 `fetch-feed.mjs` 直接支持并自动按社区 `upvotes` 降序排序，信噪比远高于原始 arXiv RSS）：`https://huggingface.co/api/daily_papers`
+  - Hugging Face Daily Papers（官方 JSON API，由 `fetch-feed.mjs` 直接支持并自动按社区 `upvotes` 降序排序，信噪比远高于原始 arXiv RSS；高票仅作初筛线索，仍须按实质影响力严选，当天无达标论文则一篇不选）：`https://huggingface.co/api/daily_papers`
   - Hugging Face Blog（RSS；仅取重磅开源模型/工具发布与技术深文，跳过合作厂商推广文）：`https://huggingface.co/blog/feed.xml`
-- **中文 AI 核心实时发现源（重要）**（严格排除商单/软广/公关通稿，优先顺链核验一手论文或官方原文）：
+- **中文 AI 核心实时发现源（重要）**（剥离「震惊」「打破」「开创」「炸裂」「屠榜」等标题党渲染词，只按底层一手核验事实判断，严格排除商单/软广/公关通稿）：
   - 新智元：`https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml`
   - 量子位：`https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml`
   - 机器之心：`https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml`
