@@ -10,9 +10,30 @@ import { pathToFileURL } from 'node:url';
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_REDIRECT_HOPS = 3;
+const MAX_BATCH_URLS = 12;
+const DEFAULT_BATCH_CONCURRENCY = 6;
+const MAX_BATCH_STDOUT_BYTES = 35_000;
 const DEFAULT_LIMIT = 10;
 const MAX_LIMIT = 30;
 const MAX_SUMMARY_CHARS = 200;
+
+const TRACKING_QUERY_KEYS = new Set([
+  'fbclid',
+  'gclid',
+  'dclid',
+  'msclkid',
+  'mc_cid',
+  'mc_eid',
+  'ref',
+  'ref_src',
+  'spm',
+  'from',
+  'share_source',
+  'igshid',
+  'si',
+  'yclid',
+  's',
+]);
 
 const SENSITIVE_QUERY_KEYS = new Set([
   'token',
@@ -41,26 +62,33 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'xsec_token',
 ]);
 
-const HELP_TEXT = `fetch-feed.mjs — Fetch & normalize standard RSS 2.0 / Atom 1.0 / JSON Feed / V2EX / HF Daily Papers (zero-dep, T2-lock & anti-SSRF)
+const HELP_TEXT = `fetch-feed.mjs — Fetch & normalize RSS 2.0 / Atom 1.0 / JSON Feed / V2EX / HF Daily Papers (single & concurrent batch, T2-lock & anti-SSRF)
 
 Usage:
-  node fetch-feed.mjs --url <https://...> --issue-id <issueId> [options]
+  Single: node fetch-feed.mjs --url <https://...> --issue-id <issueId> [options]
+  Batch:  node fetch-feed.mjs --url <u1> --url <u2> [--url <u3> ...] [options]
 
 Flags:
-  --url <https://...>     Required. Public HTTPS RSS 2.0, Atom 1.0, JSON feed, V2EX, or HF Daily Papers URL (no credentials/tokens).
-  --issue-id <issueId>    Required. Issue ID checked against note/editions.jsonl internalStart T2 lock.
+  --url <https://...>     Required (repeatable, 1..12 URLs). Public HTTPS RSS/Atom/JSON/V2EX/HF Daily Papers URL.
+  --issue-id <issueId>    Issue ID checked against note/editions.jsonl internalStart T2 lock.
   --dir <goalDir>         Goal workspace directory (default: cwd).
-  --save-raw <rel-path>   Optional. Atomically save raw XML/JSON inside --dir (e.g. note/drafts/<id>/feeds/hn.xml).
-  --limit <1..30>         Max items returned (default: 10).
-  --since-hours <num>     Optional. Keep items published within last N hours (unknown dates kept as publishedAt: null).
+  --save-raw <rel-path>   Single mode: Atomically save raw XML/JSON inside --dir.
+  --save-dir <rel-dir>    Batch mode: Save raw feeds as <rel-dir>/<idx>-<host-slug>.raw inside --dir.
+  --out <rel-file>        Batch mode: Write full merged JSON to file and print compact summary to stdout.
+  --limit <1..30>         Max items returned per feed (default: 10).
+  --since-hours <num>     Optional. Keep items published within last N hours (unknown dates kept as null).
   --now <ISO>             Optional. Reference timestamp for --since-hours (default: current time).
   --help, -h              Print this help and exit 0.
 
-Output JSON (stdout):
-  {"ok":true,"format":"rss2|atom|json|hf-daily-papers","feedTitle":"...","sourceUrl":"...","rawPath":"...|null","totalParsed":20,"count":10,"items":[{"title":"...","link":"https://...","publishedAt":"2026-12-23T07:00:00.000Z|null","summary":"<=200 chars","imageHint":"https://...|null"}]}
+Output JSON:
+  Single: {"ok":true,"format":"rss2|atom|json|hf-daily-papers","feedTitle":"...","sourceUrl":"...","rawPath":"...|null","totalParsed":20,"count":10,"items":[...]}
+  Batch:  {"ok":true,"mode":"batch","requested":3,"succeeded":3,"failed":0,"feeds":[...],"items":[{"sourceFeed":"...","seenInFeeds":["..."],...}]}
+
+Batch Example:
+  node fetch-feed.mjs --url "https://aihot.news/feed.xml" --url "https://openai.com/news/rss.xml" --url "https://huggingface.co/api/daily_papers" --issue-id 2026-12-23 --dir . --limit 10 --since-hours 72
 
 Guardrails:
-  - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), private/SSRF IPs, redirects > 3, > 5 MiB, or 12s timeout.
+  - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), SSRF IPs, redirects > 3, > 5 MiB, or 12s timeout.
   - Non-feed HTML pages fail with ERR_NOT_A_FEED (use browser tools like ego-browser/browser-use instead of writing scrapers).
 `;
 
@@ -226,6 +254,7 @@ async function assertExternalAllowedForIssue(goalDir, issueId) {
     if (err?.code === 'ENOENT') return;
     throw err;
   }
+  const targetIssueId = issueId?.trim() || new Date().toISOString().slice(0, 10);
   const lines = raw.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
@@ -239,16 +268,16 @@ async function assertExternalAllowedForIssue(goalDir, issueId) {
         `Malformed JSON at note/editions.jsonl line ${i + 1}.`,
       );
     }
-    if (ev?.type === 'internalStart' && ev?.issueId === issueId) {
+    if (ev?.type === 'internalStart' && ev?.issueId === targetIssueId) {
       throw new FetchFeedError(
         'ERR_EXTERNAL_LOCKED_AFTER_T2',
-        `External feed fetch is blocked for issue "${issueId}" after internalStart.`,
+        `External feed fetch is blocked for issue "${targetIssueId}" after internalStart.`,
       );
     }
   }
 }
 
-async function validateSaveRawPath(goalDir, rawRel) {
+async function validateSaveRelPath(goalDir, rawRel, expectFile = true) {
   if (
     typeof rawRel !== 'string' ||
     !rawRel.trim() ||
@@ -258,14 +287,14 @@ async function validateSaveRawPath(goalDir, rawRel) {
   ) {
     throw new FetchFeedError(
       'ERR_INVALID_OUTPUT_PATH',
-      `--save-raw path "${rawRel}" must be a clean relative path inside --dir.`,
+      `Path "${rawRel}" must be a clean relative path inside --dir.`,
     );
   }
   const segments = rawRel.split('/');
   if (segments.some((s) => !s || s === '.' || s === '..')) {
     throw new FetchFeedError(
       'ERR_INVALID_OUTPUT_PATH',
-      `--save-raw path "${rawRel}" must not contain "..", ".", or empty segments.`,
+      `Path "${rawRel}" must not contain "..", ".", or empty segments.`,
     );
   }
   let canonicalDir;
@@ -282,7 +311,7 @@ async function validateSaveRawPath(goalDir, rawRel) {
       if (st.isSymbolicLink()) {
         throw new FetchFeedError(
           'ERR_INVALID_OUTPUT_PATH',
-          `Symlink encountered along --save-raw path "${rawRel}".`,
+          `Symlink encountered along path "${rawRel}".`,
         );
       }
       if (i < segments.length - 1 && !st.isDirectory()) {
@@ -291,11 +320,19 @@ async function validateSaveRawPath(goalDir, rawRel) {
           `Parent segment "${segments[i]}" is not a directory.`,
         );
       }
-      if (i === segments.length - 1 && !st.isFile()) {
-        throw new FetchFeedError(
-          'ERR_INVALID_OUTPUT_PATH',
-          `Target "${rawRel}" exists and is not a regular file.`,
-        );
+      if (i === segments.length - 1) {
+        if (expectFile && !st.isFile()) {
+          throw new FetchFeedError(
+            'ERR_INVALID_OUTPUT_PATH',
+            `Target "${rawRel}" exists and is not a regular file.`,
+          );
+        }
+        if (!expectFile && !st.isDirectory()) {
+          throw new FetchFeedError(
+            'ERR_INVALID_OUTPUT_PATH',
+            `Target "${rawRel}" exists and is not a directory.`,
+          );
+        }
       }
     } catch (err) {
       if (err instanceof FetchFeedError) throw err;
@@ -305,12 +342,13 @@ async function validateSaveRawPath(goalDir, rawRel) {
   }
   const outPath = path.resolve(canonicalDir, ...segments);
   if (!outPath.startsWith(canonicalDir + path.sep)) {
-    throw new FetchFeedError(
-      'ERR_INVALID_OUTPUT_PATH',
-      `--save-raw path "${rawRel}" escapes goal directory.`,
-    );
+    throw new FetchFeedError('ERR_INVALID_OUTPUT_PATH', `Path "${rawRel}" escapes goal directory.`);
   }
   return { outPath, relPath: segments.join('/') };
+}
+
+async function validateSaveRawPath(goalDir, rawRel) {
+  return validateSaveRelPath(goalDir, rawRel, true);
 }
 
 async function atomicWriteBytes(outPath, buf) {
@@ -930,11 +968,241 @@ export function parseFeedContent(rawText, sourceUrl = '') {
   );
 }
 
+function normalizeCanonicalLink(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return '';
+  try {
+    const u = new URL(rawUrl.trim());
+    u.hash = '';
+    u.hostname = u.hostname.toLowerCase();
+    const kept = [];
+    for (const [k, v] of u.searchParams.entries()) {
+      const lower = k.toLowerCase();
+      if (lower.startsWith('utm_') || TRACKING_QUERY_KEYS.has(lower)) continue;
+      kept.push([k, v]);
+    }
+    kept.sort((a, b) => a[0].localeCompare(b[0]) || a[1].localeCompare(b[1]));
+    u.search = '';
+    for (const [k, v] of kept) u.searchParams.append(k, v);
+    const pathname = u.pathname.length > 1 ? u.pathname.replace(/\/+$/, '') : u.pathname;
+    return `${u.protocol}//${u.host}${pathname}${u.search}`;
+  } catch {
+    return rawUrl.trim().toLowerCase();
+  }
+}
+
+function hostSlugFromUrl(rawUrl) {
+  try {
+    const h = new URL(rawUrl).hostname.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    return h.replace(/^-+|-+$/g, '').slice(0, 40) || 'feed';
+  } catch {
+    return 'feed';
+  }
+}
+
+async function runWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= items.length) break;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+function trimText(str, maxChars) {
+  if (typeof str !== 'string' || str.length <= maxChars) return str ?? '';
+  return `${str.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
+}
+
+function fitBatchResultToBudget(result, maxBytes = MAX_BATCH_STDOUT_BYTES) {
+  if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) return result;
+  const shortened = {
+    ...result,
+    items: result.items.map((it) => ({ ...it, summary: trimText(it.summary, 110) })),
+  };
+  if (Buffer.byteLength(JSON.stringify(shortened), 'utf8') <= maxBytes) return shortened;
+  const totalMergedItems = shortened.items.length;
+  const kept = [];
+  for (const item of shortened.items) {
+    const candidate = {
+      ...shortened,
+      truncated: true,
+      totalMergedItems,
+      items: [...kept, item],
+    };
+    if (Buffer.byteLength(JSON.stringify(candidate), 'utf8') > maxBytes) break;
+    kept.push(item);
+  }
+  return { ...shortened, truncated: true, totalMergedItems, items: kept };
+}
+
+export async function fetchFeedBatch(options) {
+  const {
+    urls,
+    dir = process.cwd(),
+    issueId = null,
+    saveDir = null,
+    out = null,
+    limit = DEFAULT_LIMIT,
+    sinceHours = null,
+    now = null,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    concurrency = DEFAULT_BATCH_CONCURRENCY,
+    lookup = dnsLookup,
+    fetchImpl = globalThis.fetch,
+  } = options;
+
+  if (!Array.isArray(urls) || urls.length === 0 || urls.length > MAX_BATCH_URLS) {
+    throw new FetchFeedError(
+      'ERR_INVALID_ARGS',
+      `Batch mode expects 1..${MAX_BATCH_URLS} URLs via repeatable --url.`,
+    );
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', `--limit must be an integer in 1..${MAX_LIMIT}.`);
+  }
+  if (sinceHours !== null && (!Number.isFinite(sinceHours) || sinceHours <= 0)) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', '--since-hours must be a positive number.');
+  }
+  const nowMs = now ? Date.parse(now) : Date.now();
+  if (!Number.isFinite(nowMs)) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', 'Invalid --now ISO timestamp.');
+  }
+
+  const goalDir = path.resolve(dir);
+
+  // 1. Check T2 lock ONCE up front before any network/DNS calls
+  await assertExternalAllowedForIssue(goalDir, issueId);
+
+  // 2. Validate optional output paths up front
+  const saveDirInfo = saveDir ? await validateSaveRelPath(goalDir, saveDir, false) : null;
+  const outFileInfo = out ? await validateSaveRelPath(goalDir, out, true) : null;
+
+  // 3. Fetch all feeds concurrently (bounded concurrency 6, partial-failure tolerant)
+  const feedResults = await runWithConcurrency(urls, concurrency, async (url, idx) => {
+    const rawRel = saveDirInfo
+      ? `${saveDirInfo.relPath}/${idx + 1}-${hostSlugFromUrl(url)}.raw`
+      : null;
+    try {
+      const single = await fetchFeed({
+        url,
+        dir: goalDir,
+        issueId: issueId ?? 'batch-auto',
+        skipT2Check: true,
+        saveRaw: rawRel,
+        limit,
+        sinceHours,
+        now: new Date(nowMs).toISOString(),
+        timeoutMs,
+        lookup,
+        fetchImpl,
+      });
+      return { url, ok: true, single };
+    } catch (err) {
+      const code = err instanceof FetchFeedError ? err.code : 'ERR_INTERNAL';
+      return { url, ok: false, code, reason: err?.message ?? String(err) };
+    }
+  });
+
+  const feeds = [];
+  const mergedByLink = new Map();
+  const mergedItems = [];
+
+  for (const res of feedResults) {
+    if (!res.ok) {
+      feeds.push({ url: res.url, ok: false, code: res.code, reason: res.reason });
+      continue;
+    }
+    const s = res.single;
+    const feedLabel = s.feedTitle || hostSlugFromUrl(s.sourceUrl);
+    feeds.push({
+      url: res.url,
+      ok: true,
+      format: s.format,
+      feedTitle: s.feedTitle,
+      count: s.count,
+      ...(s.rawPath ? { rawPath: s.rawPath } : {}),
+    });
+
+    for (const item of s.items) {
+      const canonical = normalizeCanonicalLink(item.link);
+      const summary = trimText(item.summary, MAX_SUMMARY_CHARS);
+      if (canonical && mergedByLink.has(canonical)) {
+        const existing = mergedByLink.get(canonical);
+        if (!existing.seenInFeeds.includes(feedLabel)) {
+          existing.seenInFeeds.push(feedLabel);
+        }
+        if (!existing.imageHint && item.imageHint) existing.imageHint = item.imageHint;
+        if (!existing.publishedAt && item.publishedAt) existing.publishedAt = item.publishedAt;
+        if (item.upvotes !== undefined && (existing.upvotes ?? -1) < item.upvotes) {
+          existing.upvotes = item.upvotes;
+        }
+        if (summary.length > existing.summary.length) existing.summary = summary;
+      } else {
+        const merged = {
+          sourceFeed: feedLabel,
+          sourceUrl: s.sourceUrl,
+          title: item.title,
+          link: item.link,
+          publishedAt: item.publishedAt,
+          summary,
+          imageHint: item.imageHint,
+          ...(item.upvotes !== undefined ? { upvotes: item.upvotes } : {}),
+          seenInFeeds: [feedLabel],
+        };
+        if (canonical) mergedByLink.set(canonical, merged);
+        mergedItems.push(merged);
+      }
+    }
+  }
+
+  const succeeded = feeds.filter((f) => f.ok).length;
+  const failed = feeds.length - succeeded;
+
+  const fullResult = {
+    ok: succeeded > 0,
+    mode: 'batch',
+    requested: urls.length,
+    succeeded,
+    failed,
+    feeds,
+    items: mergedItems,
+  };
+
+  if (outFileInfo) {
+    await atomicWriteBytes(
+      outFileInfo.outPath,
+      Buffer.from(`${JSON.stringify(fullResult, null, 2)}\n`, 'utf8'),
+    );
+    const corroboratedCount = mergedItems.filter((it) => it.seenInFeeds.length >= 2).length;
+    return {
+      ok: fullResult.ok,
+      mode: 'batch',
+      out: outFileInfo.relPath,
+      requested: fullResult.requested,
+      succeeded,
+      failed,
+      totalItems: mergedItems.length,
+      corroboratedCount,
+      feeds,
+    };
+  }
+
+  return fitBatchResultToBudget(fullResult, MAX_BATCH_STDOUT_BYTES);
+}
+
 export async function fetchFeed(options) {
   const {
     url,
     dir = process.cwd(),
     issueId,
+    skipT2Check = false,
     saveRaw = null,
     limit = DEFAULT_LIMIT,
     sinceHours = null,
@@ -944,7 +1212,7 @@ export async function fetchFeed(options) {
     fetchImpl = globalThis.fetch,
   } = options;
 
-  if (!issueId || typeof issueId !== 'string' || !issueId.trim()) {
+  if (!skipT2Check && (!issueId || typeof issueId !== 'string' || !issueId.trim())) {
     throw new FetchFeedError('ERR_INVALID_ARGS', 'Required flag --issue-id is missing.');
   }
   if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
@@ -961,7 +1229,9 @@ export async function fetchFeed(options) {
   const goalDir = path.resolve(dir);
 
   // 1. T2 lock check FIRST before any DNS/HTTP call
-  await assertExternalAllowedForIssue(goalDir, issueId.trim());
+  if (!skipT2Check) {
+    await assertExternalAllowedForIssue(goalDir, issueId.trim());
+  }
 
   // 2. Validate --save-raw path & URL before network activity
   const saveTarget = saveRaw ? await validateSaveRawPath(goalDir, saveRaw) : null;
@@ -1004,7 +1274,7 @@ export async function fetchFeed(options) {
 }
 
 function parseCliArgs(argv) {
-  const flags = {};
+  const flags = { urls: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith('--')) {
@@ -1015,7 +1285,11 @@ function parseCliArgs(argv) {
     if (val === undefined) {
       throw new FetchFeedError('ERR_INVALID_ARGS', `Missing value for flag "--${key}".`);
     }
-    flags[key] = val;
+    if (key === 'url') {
+      flags.urls.push(val);
+    } else {
+      flags[key] = val;
+    }
     i += 1;
   }
   return flags;
@@ -1046,14 +1320,37 @@ async function main() {
   }
   try {
     const flags = parseCliArgs(argv);
-    if (!flags.url || !flags['issue-id']) {
+    if (flags.urls.length === 0) {
+      throw new FetchFeedError(
+        'ERR_INVALID_ARGS',
+        'Required flags: --url <https://...> --issue-id <issueId> (run --help for usage)',
+      );
+    }
+
+    if (flags.urls.length > 1 || flags['save-dir'] || flags.out) {
+      const result = await fetchFeedBatch({
+        urls: flags.urls,
+        dir: flags.dir ?? process.cwd(),
+        issueId: flags['issue-id'] ?? null,
+        saveDir: flags['save-dir'] ?? null,
+        out: flags.out ?? null,
+        limit: parseIntFlag(flags.limit, DEFAULT_LIMIT, 'limit'),
+        sinceHours: parsePositiveNumFlag(flags['since-hours'], 'since-hours'),
+        now: flags.now ?? null,
+      });
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+
+    if (!flags['issue-id']) {
       throw new FetchFeedError(
         'ERR_INVALID_ARGS',
         'Required flags: --url <https://...> --issue-id <issueId> (run --help for usage)',
       );
     }
     const result = await fetchFeed({
-      url: flags.url,
+      url: flags.urls[0],
       dir: flags.dir ?? process.cwd(),
       issueId: flags['issue-id'],
       saveRaw: flags['save-raw'] ?? null,

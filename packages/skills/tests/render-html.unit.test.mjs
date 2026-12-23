@@ -609,3 +609,156 @@ test('render-html rejects all unsafe HTML, SVG, citations, local images, user CS
   assert.equal(travRes.json.code, 'ERR_UNSAFE_USER_CSS');
   await assert.rejects(access(travOut));
 });
+
+test('render-html returns deterministic qaAudit metrics, blocks violations under --strict, and emits advisory warnings', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-render-qa-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const noteDir = join(dir, 'note');
+  await mkdir(join(noteDir, 'drafts'), { recursive: true });
+  await mkdir(join(noteDir, 'issues'), { recursive: true });
+  await writeFile(join(noteDir, 'drafts', 'fig.png'), TINY_PNG);
+
+  const newsMetaPath = join(noteDir, 'drafts', 'news.meta.json');
+  await writeFile(newsMetaPath, JSON.stringify(buildMeta('zh-CN', 'news')), 'utf8');
+
+  // 1) Clean 2-section news issue with hero + table + inline emphasis passes --strict cleanly
+  const cleanSrc = join(noteDir, 'drafts', 'clean.src.html');
+  const cleanOut = join(noteDir, 'issues', '2026-12-23-news.html');
+  await writeFile(
+    cleanSrc,
+    `<article data-register="brief">
+  <h1>四小时储能成本跌破燃气调峰门槛</h1>
+  <p>公开调度与实测账本显示，2026 年电力储能经济性进入新拐点<cite data-ref="1.1"></cite>。</p>
+  <figure>
+    <img data-local-src="note/drafts/fig.png" alt="成本曲线" />
+    <figcaption>图 1：公开实测数据（来源：年度报告）。</figcaption>
+  </figure>
+  <section>
+    <h2>储能成本下探的真实动因</h2>
+    <p>核心变化在于 <mark>循环寿命提升</mark> 与 <strong>融资利差收窄</strong><cite data-ref="1.1"></cite>。</p>
+    <table><thead><tr><th scope="col">指标</th><th scope="col">数值</th></tr></thead><tbody><tr><td>LCOS</td><td>90</td></tr></tbody></table>
+  </section>
+  <section>
+    <h2>另一项独立调度协议更新</h2>
+    <p>新协议允许跨省现货市场以 <u>15 分钟粒度</u> 与 <span class="hz-wavy">实时出清</span> 结算<cite data-ref="1.2"></cite>。</p>
+  </section>
+</article>`,
+    'utf8',
+  );
+  const cleanRes = runRender([
+    '--src',
+    cleanSrc,
+    '--meta',
+    newsMetaPath,
+    '--out',
+    cleanOut,
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(cleanRes.status, 0, JSON.stringify(cleanRes.json));
+  assert.equal(cleanRes.json.qaAudit.passed, true);
+  assert.deepEqual(cleanRes.json.qaAudit.blocking, []);
+  assert.deepEqual(cleanRes.json.qaAudit.warnings, []);
+  assert.equal(cleanRes.json.qaAudit.metrics.slot, 'news');
+  assert.equal(cleanRes.json.qaAudit.metrics.sectionCount, 2);
+  assert.equal(cleanRes.json.qaAudit.metrics.imageCount, 1);
+  assert.equal(cleanRes.json.qaAudit.metrics.hasHero, true);
+  assert.equal(cleanRes.json.qaAudit.metrics.tableCount, 1);
+  assert.equal(cleanRes.json.qaAudit.metrics.inlineEmphasisCount, 4);
+  assert.ok(cleanRes.json.qaAudit.metrics.budgetPct > 0);
+
+  // 2) Blocking violations: scaffolding + SEP name-drop + Chinese AI clichés + hype + 1-section news
+  const dirtySrc = join(noteDir, 'drafts', 'dirty.src.html');
+  const dirtyOutDefault = join(noteDir, 'issues', 'dirty-default.html');
+  const dirtyOutStrict = join(noteDir, 'issues', 'dirty-strict.html');
+  await writeFile(
+    dirtySrc,
+    `<article data-register="brief">
+  <h1>震惊！把这件事拆开看后彻底颠覆行业</h1>
+  <p>大家都在追捧新模型，却很少有人查过斯坦福哲学百科与双向钢人论证里的 ZPD 与 5+2+1 配额<cite data-ref="1.1"></cite>。</p>
+  <section>
+    <h2>唯一一节</h2>
+    <p>别问模型有多大，只看落地收益。团队里几乎都会分成两派，隐含了一个没说破的前提。</p>
+  </section>
+</article>`,
+    'utf8',
+  );
+
+  // Default mode (no --strict) stays backward-compatible and still surfaces qaAudit.blocking
+  const defaultRes = runRender([
+    '--src',
+    dirtySrc,
+    '--meta',
+    newsMetaPath,
+    '--out',
+    dirtyOutDefault,
+    '--note-dir',
+    noteDir,
+  ]);
+  assert.equal(defaultRes.status, 0);
+  assert.equal(defaultRes.json.ok, true);
+  assert.equal(defaultRes.json.qaAudit.passed, false);
+  assert.ok(defaultRes.json.qaAudit.blocking.length >= 8);
+  await access(dirtyOutDefault);
+
+  // --strict rejects with ERR_QA_BLOCKED and does NOT write --out
+  const strictRes = runRender([
+    '--src',
+    dirtySrc,
+    '--meta',
+    newsMetaPath,
+    '--out',
+    dirtyOutStrict,
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(strictRes.status, 1);
+  assert.equal(strictRes.json.ok, false);
+  assert.equal(strictRes.json.code, 'ERR_QA_BLOCKED');
+  assert.equal(strictRes.json.qaAudit.passed, false);
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('双向钢人')));
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('ZPD')));
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('斯坦福哲学百科')));
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('震惊')));
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('section')));
+  await assert.rejects(access(dirtyOutStrict));
+
+  // 3) Advisory warnings (0 images + dense numeric paragraph + nested output path) pass even under --strict
+  const warnSrc = join(noteDir, 'drafts', 'warn.src.html');
+  const warnNestedOut = join(noteDir, 'issues', '2026-12-23', 'news.html');
+  await writeFile(
+    warnSrc,
+    `<article data-register="brief">
+  <h1>多模型推理成本与速度实测</h1>
+  <p>公开评测显示主流推理成本继续下行<cite data-ref="1.1"></cite>。</p>
+  <section>
+    <h2>第一条：推理基准实测</h2>
+    <p>实测数据：模型 A 延迟 120ms 吞吐提升 2.3倍 准确率 88.4% 价格 $0.30 显存占用 24GB，模型 B 达 91.2% 耗时 185ms<cite data-ref="1.1"></cite>。</p>
+  </section>
+  <section>
+    <h2>第二条：开源编译器发布</h2>
+    <p>社区发布了新的图融合后端，缩短了长上下文首字延迟<cite data-ref="1.2"></cite>。</p>
+  </section>
+</article>`,
+    'utf8',
+  );
+  const warnRes = runRender([
+    '--src',
+    warnSrc,
+    '--meta',
+    newsMetaPath,
+    '--out',
+    warnNestedOut,
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(warnRes.status, 0, JSON.stringify(warnRes.json));
+  assert.equal(warnRes.json.qaAudit.passed, true);
+  assert.equal(warnRes.json.qaAudit.warnings.length, 3);
+  assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('No images embedded')));
+  assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('Dense numeric comparison')));
+  assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('nested')));
+});

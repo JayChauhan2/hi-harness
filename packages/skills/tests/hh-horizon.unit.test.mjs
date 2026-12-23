@@ -465,6 +465,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     'assets/styles/field-notes.css',
     'scripts/ledger.mjs',
     'scripts/fetch-feed.mjs',
+    'scripts/fetch-article.mjs',
     'scripts/fetch-image.mjs',
     'scripts/render-html.mjs',
   ];
@@ -495,6 +496,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   for (const script of [
     'scripts/ledger.mjs',
     'scripts/fetch-feed.mjs',
+    'scripts/fetch-article.mjs',
     'scripts/fetch-image.mjs',
     'scripts/render-html.mjs',
   ]) {

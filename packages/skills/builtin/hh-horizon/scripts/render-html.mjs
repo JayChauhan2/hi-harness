@@ -1430,16 +1430,202 @@ function renderReferencesFooter(citations, meta) {
   return `<footer class="hz-references"><h2>${escapeHtml(heading)}</h2><ol class="hz-ref-list">${items}</ol></footer>`;
 }
 
+// ---------- Deterministic QA Pre-flight Audit ----------
+
+const QA_SCAFFOLDING_TERMS = [
+  '双向钢人',
+  '钢人论证',
+  '不立稻草人',
+  '与当日新闻解耦',
+  '最近发展区',
+  '隐含假设',
+  '核心分歧变量',
+  '文末思考题',
+  '长期 Spec',
+  'Spec Diff',
+  '5+2+1',
+  '粗范围',
+  '细分槽位',
+  '随机配额',
+  '发生了什么：',
+  '改变哪个判断：',
+  '核验边界：',
+  '难懂概念讲透：',
+  '生活类比：',
+  '类比失效边界：',
+];
+
+const QA_ENCYCLOPEDIA_TERMS = [
+  '斯坦福哲学百科',
+  '斯坦福百科',
+  'Stanford Encyclopedia',
+  '哲学百科全书',
+];
+
+const QA_HYPE_TERMS = ['震惊', '炸裂', '屠榜', '开创历史', '彻底颠覆'];
+
+const QA_AI_CLICHE_PATTERNS = [
+  ['都在……却很少', /都在.{0,24}却很少/],
+  ['把……拆开看', /把.{0,18}拆开看/],
+  ['别问……只看', /别问.{0,20}只看/],
+  ['问题往往不出在……而出在', /问题往往不出在.{0,22}而出在/],
+  ['两派吵来吵去', /两派吵来吵去/],
+  ['团队里几乎都会分成两派', /团队里几乎都会分成两派/],
+  ['隐含了一个没说破的前提', /隐含了一个没说破的前提/],
+];
+
+const DENSE_NUMERIC_METRIC_RE =
+  /\d+(?:\.\d+)?%|\$\d+(?:[.,]\d+)?|\d+(?:\.\d+)?\s*(?:倍|亿|万|ms|s|GB|MB|K|M|B|分|美元|元)(?![A-Za-z])/g;
+
+function visibleTextNoSvgOrCite(node) {
+  if (node.type === 'text') return node.text;
+  if (node.ns === 'svg' || node.name === 'cite') return '';
+  return node.children.map(visibleTextNoSvgOrCite).join('');
+}
+
+function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
+  const blocking = [];
+  const warnings = [];
+
+  let sectionCount = 0;
+  let imageCount = 0;
+  let tableCount = 0;
+  let svgCount = 0;
+  let inlineEmphasisCount = 0;
+  let denseNumericParagraphs = 0;
+
+  function inspectSectionFlags(secNode) {
+    let hasTable = false;
+    let hasImg = false;
+    const paragraphs = [];
+    const walkSec = (n) => {
+      if (n.type !== 'element') return;
+      if (n.name === 'table') hasTable = true;
+      if (n.name === 'img') hasImg = true;
+      if (n.name === 'p') paragraphs.push(n);
+      for (const c of n.children) walkSec(c);
+    };
+    walkSec(secNode);
+    if (!hasTable && !hasImg) {
+      for (const p of paragraphs) {
+        const pText = visibleTextNoSvgOrCite(p);
+        const matches = pText.match(DENSE_NUMERIC_METRIC_RE) ?? [];
+        const distinct = new Set(matches.map((m) => m.replace(/\s+/g, '')));
+        if (distinct.size >= 5) {
+          denseNumericParagraphs += 1;
+        }
+      }
+    }
+  }
+
+  function countAst(node) {
+    if (node.type !== 'element') return;
+    if (node.name === 'section') {
+      sectionCount += 1;
+      inspectSectionFlags(node);
+    } else if (node.name === 'img') {
+      imageCount += 1;
+    } else if (node.name === 'table') {
+      tableCount += 1;
+    } else if (node.name === 'svg') {
+      svgCount += 1;
+    } else if (
+      node.name === 'strong' ||
+      node.name === 'mark' ||
+      node.name === 'u' ||
+      (node.name === 'span' && node.normalizedClass === 'hz-wavy')
+    ) {
+      inlineEmphasisCount += 1;
+    }
+    for (const c of node.children) countAst(c);
+  }
+  countAst(article);
+
+  const visibleCombined = `${typeof meta.title === 'string' ? meta.title : ''}\n${visibleTextNoSvgOrCite(article)}`;
+
+  // 1) Banned internal scaffolding / engineering jargon
+  for (const term of QA_SCAFFOLDING_TERMS) {
+    if (visibleCombined.includes(term)) {
+      blocking.push(`Banned internal scaffolding or engineering term detected: "${term}"`);
+    }
+  }
+  if (/(?:^|[^A-Za-z0-9_])ZPD(?:$|[^A-Za-z0-9_])/.test(visibleCombined)) {
+    blocking.push('Banned internal scaffolding term detected: "ZPD"');
+  }
+
+  // 2) Banned encyclopedia name-drops
+  for (const term of QA_ENCYCLOPEDIA_TERMS) {
+    if (visibleCombined.toLowerCase().includes(term.toLowerCase())) {
+      blocking.push(`Banned encyclopedia name-drop detected: "${term}"`);
+    }
+  }
+
+  // 3) Chinese AI-ism clichés & clickbait hype
+  for (const [label, re] of QA_AI_CLICHE_PATTERNS) {
+    if (re.test(visibleCombined)) {
+      blocking.push(`Banned AI cliché phrasing detected: "${label}"`);
+    }
+  }
+  for (const term of QA_HYPE_TERMS) {
+    if (visibleCombined.includes(term)) {
+      blocking.push(`Banned clickbait hype term detected: "${term}"`);
+    }
+  }
+
+  // 4) Single-section news issue block
+  if (meta.slot === 'news' && sectionCount < 2) {
+    blocking.push(
+      `News issue has only ${sectionCount} section(s); must include at least 2 independent events.`,
+    );
+  }
+
+  // Advisory warnings (non-blocking even under --strict)
+  if (meta.slot === 'news' && imageCount === 0) {
+    warnings.push('No images embedded in news issue; check fetch-article.mjs image candidates');
+  }
+  if (denseNumericParagraphs > 0) {
+    warnings.push(
+      `Dense numeric comparison paragraph detected (${denseNumericParagraphs}); prefer <table> or chart image`,
+    );
+  }
+  if (/[\\/]issues[\\/][^\\/]+[\\/](?:news|method)\.html$/i.test(outPath)) {
+    warnings.push(
+      'Output path appears nested (<issueId>/<slot>.html); prefer flat note/issues/<issueId>-<slot>.html',
+    );
+  }
+
+  return {
+    passed: blocking.length === 0,
+    blocking,
+    warnings,
+    metrics: {
+      slot: meta.slot,
+      sectionCount,
+      imageCount,
+      hasHero: Boolean(heroFigureNode),
+      tableCount,
+      svgCount,
+      inlineEmphasisCount,
+      bytes: outputBytes,
+      budgetPct: Number(((outputBytes / MAX_OUTPUT_BYTES) * 100).toFixed(1)),
+    },
+  };
+}
+
 // ---------- CLI Entry ----------
 
 function parseArgs(argv) {
-  const flags = {};
+  const flags = { strict: false };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith('--')) {
       throw new RenderError('ERR_INVALID_ARGS', 'cli', `Unexpected positional argument "${arg}".`);
     }
     const key = arg.slice(2);
+    if (key === 'strict') {
+      flags.strict = true;
+      continue;
+    }
     const val = argv[i + 1];
     if (val === undefined) {
       throw new RenderError('ERR_INVALID_ARGS', `--${key}`, `Missing value for flag "--${key}".`);
@@ -1478,6 +1664,7 @@ Flags:
   --note-dir <dir>        Note directory for user CSS templates (default: ./note).
   --workspace-dir <dir>   Authorized root for local <img data-local-src> (default: parent of --note-dir).
   --user-css <rel-path>   Optional. Relative templates/<name>.css (:root { --hz-* } allowlist only).
+  --strict                Optional. Fail with ERR_QA_BLOCKED (no --out written) if qaAudit.blocking is non-empty.
   --help, -h              Print this help and exit 0.
 
 Allowed .src.html Skeleton:
@@ -1492,7 +1679,7 @@ Minimal meta.json:
   {"lang":"zh-CN","issueId":"2026-12-23","slot":"news","title":"...","publishedDate":"2026-12-23","readingMinutes":4,"items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"title":"...","url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
 
 Output JSON (stdout):
-  {"ok":true,"out":"/abs/out.html","bytes":12345,"register":"brief","lang":"zh-CN","citationCount":1,"evidenceRefs":["https://..."]}
+  {"ok":true,"out":"/abs/out.html","bytes":12345,"register":"brief","lang":"zh-CN","citationCount":1,"evidenceRefs":["https://..."],"qaAudit":{"passed":true,"blocking":[],"warnings":[],"metrics":{"slot":"news","sectionCount":2,"imageCount":1,"hasHero":true,"tableCount":0,"svgCount":0,"inlineEmphasisCount":2,"bytes":12345,"budgetPct":1.3}}}
 `;
 
 async function main() {
@@ -1606,6 +1793,28 @@ async function main() {
       );
     }
 
+    const qaAudit = runQaAudit({
+      article,
+      meta,
+      heroFigureNode,
+      outPath,
+      outputBytes: outputBytes.byteLength,
+    });
+
+    if (flags.strict && !qaAudit.passed) {
+      process.stdout.write(
+        `${JSON.stringify({
+          ok: false,
+          code: 'ERR_QA_BLOCKED',
+          location: flags.src,
+          reason: `Strict QA audit blocked render (${qaAudit.blocking.length} issue(s)): ${qaAudit.blocking.join('; ')}`,
+          qaAudit,
+        })}\n`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+
     await atomicWriteBytes(outPath, outputBytes);
 
     const evidenceRefs = [];
@@ -1626,6 +1835,7 @@ async function main() {
         lang: meta.lang,
         citationCount: citations.length,
         evidenceRefs,
+        qaAudit,
       })}\n`,
     );
   } catch (err) {

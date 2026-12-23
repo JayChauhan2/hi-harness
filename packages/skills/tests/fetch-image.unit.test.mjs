@@ -17,8 +17,10 @@ import { fileURLToPath } from 'node:url';
 import { deflateSync } from 'node:zlib';
 import {
   fetchImage,
+  fetchImageBatch,
   isPrivateIp,
   parseImageDimensions,
+  resolveBatchAutoBudget,
   sniffImageMime,
   validateImageUrl,
 } from '../builtin/hh-horizon/scripts/fetch-image.mjs';
@@ -426,4 +428,80 @@ test('fetchImage saves fitting PNG directly and resizes/compresses large PNG to 
     const entries = await readdir(join(dir, 'note', 'drafts', '2026-12-23'));
     assert.deepEqual(entries.sort(), ['hero.jpg', 'story-1.png']);
   }
+});
+
+test('fetchImageBatch scales auto-budget across batch sizes, tolerates partial failures, and supports --batch file & stdin', async (t) => {
+  assert.deepEqual(resolveBatchAutoBudget(1), { maxBytes: 110_000, maxWidth: 1080 });
+  assert.deepEqual(resolveBatchAutoBudget(5), { maxBytes: 110_000, maxWidth: 1080 });
+  assert.deepEqual(resolveBatchAutoBudget(6), { maxBytes: 50_000, maxWidth: 840 });
+  assert.deepEqual(resolveBatchAutoBudget(12), { maxBytes: 50_000, maxWidth: 840 });
+  assert.deepEqual(resolveBatchAutoBudget(13), { maxBytes: 35_000, maxWidth: 760 });
+
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-img-batch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
+
+  const smallPng = makePng(640, 360, false);
+
+  // Batch of 6 items (including 1 failing 404 and query params containing "=")
+  const items = Array.from({ length: 6 }, (_, i) => ({
+    url:
+      i === 5
+        ? 'https://cdn.example.org/missing.png?w=900&fit=cover'
+        : `https://cdn.example.org/chart-${i}.png?w=900&q=85`,
+    out: `note/drafts/2026-12-23/img-${i}.png`,
+  }));
+
+  const res = await fetchImageBatch({
+    items,
+    dir,
+    issueId: '2026-12-23',
+    lookup: publicLookup,
+    fetchImpl: async (u) =>
+      u.includes('missing.png')
+        ? makeResponse('Not Found', 404)
+        : makeResponse(smallPng, 200, { 'content-type': 'image/png' }),
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, 'batch');
+  assert.equal(res.requested, 6);
+  assert.equal(res.succeeded, 5);
+  assert.equal(res.failed, 1);
+  assert.deepEqual(res.autoBudget, { maxBytes: 50_000, maxWidth: 840 });
+  assert.equal(res.results[5].ok, false);
+  assert.equal(res.results[5].code, 'ERR_HTTP_STATUS');
+  await access(join(dir, 'note/drafts/2026-12-23/img-0.png'));
+
+  // CLI --batch - (stdin) respects T2 internalStart lock once up front
+  await writeFile(
+    join(dir, 'note', 'editions.jsonl'),
+    `${JSON.stringify({
+      v: 1,
+      id: 'internalStart:2026-12-23',
+      at: '2026-12-23T08:05:00Z',
+      type: 'internalStart',
+      issueId: '2026-12-23',
+    })}\n`,
+    'utf8',
+  );
+  let stdinErr;
+  try {
+    execFileSync(
+      process.execPath,
+      [fetchImageScript, '--batch', '-', '--dir', dir, '--issue-id', '2026-12-23'],
+      {
+        encoding: 'utf8',
+        input: JSON.stringify([
+          { url: 'https://cdn.example.org/a.png?x=1', out: 'note/drafts/t2.png' },
+        ]),
+        stdio: ['pipe', 'pipe', 'pipe'],
+      },
+    );
+  } catch (err) {
+    stdinErr = err;
+  }
+  assert.ok(stdinErr);
+  assert.equal(stdinErr.status, 1);
+  assert.equal(JSON.parse(stdinErr.stdout).code, 'ERR_EXTERNAL_LOCKED_AFTER_T2');
 });

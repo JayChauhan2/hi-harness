@@ -7,6 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
   fetchFeed,
+  fetchFeedBatch,
   isPrivateIp,
   parseFeedContent,
   validateFeedUrl,
@@ -14,6 +15,7 @@ import {
 
 const scriptsDir = fileURLToPath(new URL('../builtin/hh-horizon/scripts/', import.meta.url));
 const fetchFeedScript = join(scriptsDir, 'fetch-feed.mjs');
+const fetchArticleScript = join(scriptsDir, 'fetch-article.mjs');
 const ledgerScript = join(scriptsDir, 'ledger.mjs');
 const fetchImageScript = join(scriptsDir, 'fetch-image.mjs');
 const renderHtmlScript = join(scriptsDir, 'render-html.mjs');
@@ -24,7 +26,7 @@ function makeResponse(body, status = 200, headers = {}) {
   return new Response(body, { status, headers });
 }
 
-test('all 4 hh-horizon scripts support --help / -h cleanly with exit code 0 and concise schemas', () => {
+test('all 5 hh-horizon scripts support --help / -h cleanly with exit code 0 and concise schemas', () => {
   const checks = [
     [
       ledgerScript,
@@ -55,26 +57,53 @@ test('all 4 hh-horizon scripts support --help / -h cleanly with exit code 0 and 
         '--url',
         '--issue-id',
         '--save-raw',
+        '--save-dir',
+        '--out',
         '--limit',
         '--since-hours',
         'HF Daily Papers',
-        'hf-daily-papers',
+        'seenInFeeds',
         'ERR_NOT_A_FEED',
       ],
     ],
-    [fetchFeedScript, ['-h'], ['--save-raw']],
+    [fetchFeedScript, ['-h'], ['--save-dir']],
+    [
+      fetchArticleScript,
+      ['--help'],
+      ['--url', '--issue-id', '--save-dir', '--out', '--max-chars', 'aihot.news', 'needsBrowser'],
+    ],
+    [fetchArticleScript, ['-h'], ['--max-chars']],
     [
       fetchImageScript,
       ['--help'],
-      ['--url', '--out', '--issue-id', '--max-width', '--max-bytes', '--min-width'],
+      [
+        '--url',
+        '--out',
+        '--batch',
+        '--pair',
+        '--issue-id',
+        '--max-width',
+        '--max-bytes',
+        '--min-width',
+      ],
     ],
-    [fetchImageScript, ['-h'], ['--max-bytes']],
+    [fetchImageScript, ['-h'], ['--batch']],
     [
       renderHtmlScript,
       ['--help'],
-      ['--src', '--meta', '--out', '--note-dir', '--user-css', 'data-register', '"evidenceRefs"'],
+      [
+        '--src',
+        '--meta',
+        '--out',
+        '--note-dir',
+        '--user-css',
+        '--strict',
+        'qaAudit',
+        'data-register',
+        '"evidenceRefs"',
+      ],
     ],
-    [renderHtmlScript, ['-h'], ['--workspace-dir']],
+    [renderHtmlScript, ['-h'], ['--strict']],
   ];
 
   for (const [script, args, needles] of checks) {
@@ -522,4 +551,81 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
   assert.ok(cliErr);
   assert.equal(cliErr.status, 1);
   assert.equal(JSON.parse(cliErr.stdout).code, 'ERR_EXTERNAL_LOCKED_AFTER_T2');
+});
+
+test('fetchFeedBatch fetches concurrently, deduplicates canonical URLs with seenInFeeds corroboration, handles partial failures, and supports --save-dir and --out', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-feed-batch-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
+
+  const feed1 = `<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Feed Alpha</title>
+  <item><title>Shared Breakthrough</title><link>https://primary.example.org/launch/?utm_source=alpha</link><pubDate>Wed, 23 Dec 2026 07:00:00 GMT</pubDate><description>Short summary</description></item>
+  <item><title>Unique Alpha Story</title><link>https://alpha.example.org/post-1</link><pubDate>Wed, 23 Dec 2026 06:00:00 GMT</pubDate><description>Alpha exclusive</description></item>
+</channel></rss>`;
+
+  const feed2 = `<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Feed Beta</title>
+  <item><title>Shared Breakthrough (Beta)</title><link>https://PRIMARY.example.org/launch?fbclid=xyz#top</link><pubDate>Wed, 23 Dec 2026 07:10:00 GMT</pubDate><enclosure url="https://cdn.example.org/hero.jpg" type="image/jpeg" /><description>Richer longer summary from Feed Beta</description></item>
+</channel></rss>`;
+
+  const res = await fetchFeedBatch({
+    urls: [
+      'https://alpha.example.org/rss.xml',
+      'https://beta.example.org/rss.xml',
+      'https://broken.example.org/rss.xml',
+    ],
+    dir,
+    issueId: '2026-12-23',
+    saveDir: 'note/drafts/2026-12-23/feeds',
+    limit: 10,
+    sinceHours: 24,
+    now: '2026-12-23T08:00:00Z',
+    lookup: publicLookup,
+    fetchImpl: async (u) => {
+      if (u.includes('alpha.example.org')) return makeResponse(feed1);
+      if (u.includes('beta.example.org')) return makeResponse(feed2);
+      return makeResponse('Server Error', 503);
+    },
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.mode, 'batch');
+  assert.equal(res.requested, 3);
+  assert.equal(res.succeeded, 2);
+  assert.equal(res.failed, 1);
+  assert.equal(res.feeds[0].rawPath, 'note/drafts/2026-12-23/feeds/1-alpha-example-org.raw');
+  assert.equal(res.feeds[1].rawPath, 'note/drafts/2026-12-23/feeds/2-beta-example-org.raw');
+  assert.equal(res.feeds[2].ok, false);
+  assert.equal(res.feeds[2].code, 'ERR_HTTP_STATUS');
+  assert.equal(
+    await readFile(join(dir, 'note/drafts/2026-12-23/feeds/1-alpha-example-org.raw'), 'utf8'),
+    feed1,
+  );
+
+  // Deduplicated canonical URL shows cross-source corroboration in seenInFeeds
+  assert.equal(res.items.length, 2);
+  const shared = res.items.find((i) => i.title === 'Shared Breakthrough');
+  assert.deepEqual(shared.seenInFeeds, ['Feed Alpha', 'Feed Beta']);
+  assert.equal(shared.imageHint, 'https://cdn.example.org/hero.jpg');
+  assert.equal(shared.summary, 'Richer longer summary from Feed Beta');
+
+  // --out writes full merged JSON and prints compact summary with corroboratedCount
+  const outRes = await fetchFeedBatch({
+    urls: ['https://alpha.example.org/rss.xml', 'https://beta.example.org/rss.xml'],
+    dir,
+    issueId: '2026-12-23',
+    out: 'note/drafts/2026-12-23/merged-feeds.json',
+    limit: 10,
+    lookup: publicLookup,
+    fetchImpl: async (u) =>
+      u.includes('alpha.example.org') ? makeResponse(feed1) : makeResponse(feed2),
+  });
+  assert.equal(outRes.out, 'note/drafts/2026-12-23/merged-feeds.json');
+  assert.equal(outRes.totalItems, 2);
+  assert.equal(outRes.corroboratedCount, 1);
+  const written = JSON.parse(
+    await readFile(join(dir, 'note/drafts/2026-12-23/merged-feeds.json'), 'utf8'),
+  );
+  assert.equal(written.items.length, 2);
 });

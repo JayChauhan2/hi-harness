@@ -23,6 +23,8 @@ const execFile = promisify(execFileCb);
 const MAX_DOWNLOAD_BYTES = 8 * 1024 * 1024; // 8 MiB
 const DEFAULT_TIMEOUT_MS = 12_000;
 const MAX_REDIRECT_HOPS = 3;
+const MAX_BATCH_IMAGES = 20;
+const DEFAULT_BATCH_CONCURRENCY = 4;
 const DEFAULT_MAX_WIDTH = 960;
 const DEFAULT_MAX_BYTES = 110_000;
 const DEFAULT_MIN_WIDTH = 320;
@@ -348,6 +350,7 @@ async function assertExternalAllowedForIssue(goalDir, issueId) {
     if (err?.code === 'ENOENT') return;
     throw err;
   }
+  const targetIssueId = issueId?.trim() || new Date().toISOString().slice(0, 10);
   const lines = raw.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i].trim();
@@ -361,10 +364,10 @@ async function assertExternalAllowedForIssue(goalDir, issueId) {
         `Malformed JSON at note/editions.jsonl line ${i + 1}.`,
       );
     }
-    if (ev?.type === 'internalStart' && ev?.issueId === issueId) {
+    if (ev?.type === 'internalStart' && ev?.issueId === targetIssueId) {
       throw new FetchImageError(
         'ERR_EXTERNAL_LOCKED_AFTER_T2',
-        `External image fetch is blocked for issue "${issueId}" after internalStart.`,
+        `External image fetch is blocked for issue "${targetIssueId}" after internalStart.`,
       );
     }
   }
@@ -727,12 +730,118 @@ async function compressWithSips({
   }
 }
 
+export function resolveBatchAutoBudget(count) {
+  if (count <= 5) return { maxBytes: 110_000, maxWidth: 1080 };
+  if (count <= 12) return { maxBytes: 50_000, maxWidth: 840 };
+  return { maxBytes: 35_000, maxWidth: 760 };
+}
+
+async function runWithConcurrency(items, concurrency, fn) {
+  const results = new Array(items.length);
+  let nextIdx = 0;
+  const workerCount = Math.min(concurrency, items.length);
+  const workers = Array.from({ length: workerCount }, async () => {
+    while (true) {
+      const idx = nextIdx;
+      nextIdx += 1;
+      if (idx >= items.length) break;
+      results[idx] = await fn(items[idx], idx);
+    }
+  });
+  await Promise.all(workers);
+  return results;
+}
+
+export async function fetchImageBatch(options) {
+  const {
+    items,
+    dir = process.cwd(),
+    issueId = null,
+    maxWidth: defaultMaxWidth = null,
+    maxBytes: defaultMaxBytes = null,
+    minWidth = DEFAULT_MIN_WIDTH,
+    minHeight = DEFAULT_MIN_HEIGHT,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    concurrency = DEFAULT_BATCH_CONCURRENCY,
+    lookup = dnsLookup,
+    fetchImpl = globalThis.fetch,
+    sipsPath = DEFAULT_SIPS_PATH,
+  } = options;
+
+  if (!Array.isArray(items) || items.length === 0 || items.length > MAX_BATCH_IMAGES) {
+    throw new FetchImageError(
+      'ERR_INVALID_ARGS',
+      `Batch mode expects a JSON array of 1..${MAX_BATCH_IMAGES} { url, out } items.`,
+    );
+  }
+  const goalDir = path.resolve(dir);
+
+  // 1. Check T2 lock ONCE up front before any network/DNS calls
+  await assertExternalAllowedForIssue(goalDir, issueId);
+
+  const autoBudget = resolveBatchAutoBudget(items.length);
+  const effectiveDefaultWidth = defaultMaxWidth ?? autoBudget.maxWidth;
+  const effectiveDefaultBytes = defaultMaxBytes ?? autoBudget.maxBytes;
+
+  const results = await runWithConcurrency(items, concurrency, async (item) => {
+    if (!item || typeof item !== 'object' || !item.url || !item.out) {
+      return {
+        url: item?.url ?? '',
+        out: item?.out ?? '',
+        ok: false,
+        code: 'ERR_INVALID_ARGS',
+        reason: 'Each batch item must include non-empty "url" and "out" fields.',
+      };
+    }
+    try {
+      const res = await fetchImage({
+        url: item.url,
+        out: item.out,
+        dir: goalDir,
+        issueId: issueId ?? 'batch-auto',
+        skipT2Check: true,
+        maxWidth: item.maxWidth ?? effectiveDefaultWidth,
+        maxBytes: item.maxBytes ?? effectiveDefaultBytes,
+        minWidth: item.minWidth ?? minWidth,
+        minHeight: item.minHeight ?? minHeight,
+        timeoutMs,
+        lookup,
+        fetchImpl,
+        sipsPath,
+      });
+      return { url: item.url, ...res };
+    } catch (err) {
+      const code = err instanceof FetchImageError ? err.code : 'ERR_INTERNAL';
+      return {
+        url: item.url,
+        out: item.out,
+        ok: false,
+        code,
+        reason: err?.message ?? String(err),
+      };
+    }
+  });
+
+  const succeeded = results.filter((r) => r.ok).length;
+  const failed = results.length - succeeded;
+  return {
+    ok: succeeded > 0,
+    mode: 'batch',
+    requested: items.length,
+    succeeded,
+    failed,
+    autoBudget: { maxBytes: effectiveDefaultBytes, maxWidth: effectiveDefaultWidth },
+    results,
+  };
+}
+
 export async function fetchImage(options) {
   const {
     url,
     out,
     dir = process.cwd(),
     issueId,
+    skipT2Check = false,
     maxWidth = DEFAULT_MAX_WIDTH,
     maxBytes = DEFAULT_MAX_BYTES,
     minWidth = DEFAULT_MIN_WIDTH,
@@ -743,7 +852,7 @@ export async function fetchImage(options) {
     sipsPath = DEFAULT_SIPS_PATH,
   } = options;
 
-  if (!issueId || typeof issueId !== 'string' || !issueId.trim()) {
+  if (!skipT2Check && (!issueId || typeof issueId !== 'string' || !issueId.trim())) {
     throw new FetchImageError('ERR_INVALID_ARGS', 'Required flag --issue-id is missing.');
   }
   if (!Number.isInteger(maxWidth) || maxWidth < 320 || maxWidth > 1920) {
@@ -767,7 +876,9 @@ export async function fetchImage(options) {
   const goalDir = path.resolve(dir);
 
   // 1. T2 lock check FIRST before any DNS/HTTP activity
-  await assertExternalAllowedForIssue(goalDir, issueId.trim());
+  if (!skipT2Check) {
+    await assertExternalAllowedForIssue(goalDir, issueId.trim());
+  }
 
   // 2. Validate output path & URL before downloading
   const { outPath, relPath, targetMime } = await validateAndPrepareOutputPath(goalDir, out);
@@ -866,13 +977,23 @@ export async function fetchImage(options) {
 }
 
 function parseCliArgs(argv) {
-  const flags = {};
+  const flags = { pairs: [] };
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
     if (!arg.startsWith('--')) {
       throw new FetchImageError('ERR_INVALID_ARGS', `Unexpected positional argument "${arg}".`);
     }
     const key = arg.slice(2);
+    if (key === 'pair') {
+      const u = argv[i + 1];
+      const o = argv[i + 2];
+      if (u === undefined || o === undefined) {
+        throw new FetchImageError('ERR_INVALID_ARGS', 'Flag "--pair" requires <url> <out>.');
+      }
+      flags.pairs.push({ url: u, out: o });
+      i += 2;
+      continue;
+    }
     const val = argv[i + 1];
     if (val === undefined) {
       throw new FetchImageError('ERR_INVALID_ARGS', `Missing value for flag "--${key}".`);
@@ -891,27 +1012,48 @@ function parseIntFlag(raw, fallback, name) {
   return Number.parseInt(raw, 10);
 }
 
-const HELP_TEXT = `fetch-image.mjs — Safely fetch, validate, and compress public original-article images (T2-lock & anti-SSRF)
+async function readBatchManifest(batchFlag) {
+  let raw;
+  if (batchFlag === '-') {
+    const chunks = [];
+    for await (const chunk of process.stdin) chunks.push(chunk);
+    raw = Buffer.concat(chunks).toString('utf8');
+  } else {
+    raw = await readFile(path.resolve(batchFlag), 'utf8');
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (err) {
+    throw new FetchImageError('ERR_INVALID_ARGS', `Malformed --batch JSON: ${err.message}`);
+  }
+  if (!Array.isArray(parsed)) {
+    throw new FetchImageError('ERR_INVALID_ARGS', '--batch JSON must be an array of { url, out }.');
+  }
+  return parsed;
+}
+
+const HELP_TEXT = `fetch-image.mjs — Safely fetch, validate, and compress public original-article images (single & concurrent batch, T2-lock & anti-SSRF)
 
 Usage:
-  node fetch-image.mjs --url <https://...> --out <rel-path> --issue-id <issueId> [options]
+  Single: node fetch-image.mjs --url <https://...> --out <rel-path> --issue-id <issueId> [options]
+  Batch:  node fetch-image.mjs --batch <manifest.json|-> --issue-id <issueId> [--dir <goalDir>]
+          node fetch-image.mjs --pair <url1> <out1> --pair <url2> <out2> --issue-id <issueId> [--dir <goalDir>]
 
 Flags:
-  --url <https://...>     Required. Public HTTPS image URL (no credentials, tokens, or signed query params).
-  --out <rel-path>        Required. Relative output path inside --dir (.jpg|.jpeg|.png|.webp|.gif; no .. or symlinks).
-  --issue-id <issueId>    Required. Issue ID checked against note/editions.jsonl internalStart T2 lock.
+  --url <https://...>     Single mode: Public HTTPS image URL (no credentials, tokens, or signed params).
+  --out <rel-path>        Single mode: Relative output path inside --dir (.jpg|.jpeg|.png|.webp|.gif).
+  --batch <file|->        Batch mode: JSON array [{"url":"...","out":"...","maxBytes?":50000,"maxWidth?":840}] (or "-" for stdin).
+  --pair <url> <out>      Batch mode: Repeatable URL + relative output path pair (safe with "=" in URLs).
+  --issue-id <issueId>    Issue ID checked against note/editions.jsonl internalStart T2 lock.
   --dir <goalDir>         Goal workspace directory (default: cwd).
-  --max-width <320..1920> Max output width in px (default: 960; cover example: 1280).
-  --max-bytes <bytes>     Max output bytes (default: 110000; cover example: 250000).
-  --min-width <px>        Minimum width filter to reject icons/avatars (default: 320).
-  --min-height <px>       Minimum height filter (default: 180).
+  --max-width <320..1920> Max output width in px (single default: 960; batch auto-scales 1080/840/760).
+  --max-bytes <bytes>     Max output bytes (single default: 110000; batch auto-scales 110k/50k/35k for 1-5/6-12/13+).
+  --min-width / --min-height  Minimum pixel filter to reject icons/avatars (default: 320 / 180).
   --help, -h              Print this help and exit 0.
 
-Output JSON (stdout):
-  {"ok":true,"out":"/abs/path","relPath":"note/drafts/.../img.jpg","bytes":54321,"width":960,"height":540,"mime":"image/jpeg","aspectRatio":1.7778,"resized":true}
-
-Guardrails:
-  - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), private/SSRF IPs, redirects > 3, > 8 MiB, non-raster HTML/SVG, or tiny images.
+Batch Example:
+  echo '[{"url":"https://example.org/a.png","out":"note/drafts/2026-12-23/img-1.jpg"}]' | node fetch-image.mjs --batch - --issue-id 2026-12-23 --dir .
 `;
 
 async function main() {
@@ -922,10 +1064,32 @@ async function main() {
   }
   try {
     const flags = parseCliArgs(argv);
+    if (flags.batch !== undefined || flags.pairs.length > 0) {
+      const items = flags.batch !== undefined ? await readBatchManifest(flags.batch) : flags.pairs;
+      const result = await fetchImageBatch({
+        items,
+        dir: flags.dir ?? process.cwd(),
+        issueId: flags['issue-id'] ?? null,
+        maxWidth:
+          flags['max-width'] !== undefined
+            ? parseIntFlag(flags['max-width'], DEFAULT_MAX_WIDTH, 'max-width')
+            : null,
+        maxBytes:
+          flags['max-bytes'] !== undefined
+            ? parseIntFlag(flags['max-bytes'], DEFAULT_MAX_BYTES, 'max-bytes')
+            : null,
+        minWidth: parseIntFlag(flags['min-width'], DEFAULT_MIN_WIDTH, 'min-width'),
+        minHeight: parseIntFlag(flags['min-height'], DEFAULT_MIN_HEIGHT, 'min-height'),
+      });
+      process.stdout.write(`${JSON.stringify(result)}\n`);
+      if (!result.ok) process.exitCode = 1;
+      return;
+    }
+
     if (!flags.url || !flags.out || !flags['issue-id']) {
       throw new FetchImageError(
         'ERR_INVALID_ARGS',
-        'Required flags: --url <https://...> --out <rel-path> --issue-id <issueId> (run --help for usage)',
+        'Required flags: --url <https://...> --out <rel-path> --issue-id <issueId>, or --batch <file|-> (run --help for usage)',
       );
     }
     const result = await fetchImage({
