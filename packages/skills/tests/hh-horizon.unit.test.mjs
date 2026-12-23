@@ -61,11 +61,11 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /hh-goal\/playbooks\/delegate\.md/);
   assert.match(doc.content, /internalStart/);
 
-  // Keep SKILL.md concise via progressive disclosure (~98-115 lines)
+  // Keep SKILL.md concise via progressive disclosure (<= 100 lines hard ceiling)
   const skillLineCount = doc.content.trimEnd().split('\n').length;
   assert.ok(
-    skillLineCount <= 115,
-    `SKILL.md should stay tight via progressive disclosure (<= 115 lines), got ${skillLineCount} lines`,
+    skillLineCount <= 100,
+    `SKILL.md must stay <= 100 lines via progressive disclosure, got ${skillLineCount} lines`,
   );
 
   // Content-quality contracts in SKILL.md (purpose-first, verification caution, ADHD rhythm, anti-AI-fluff, zero floating concepts, no obscure metaphors, no scaffolding leaks & anti-fatigue rotation, historical dedupe for news+method, ZPD, steelmanning, visuals/hero/cover, news digest, Feed card)
@@ -102,6 +102,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /fetch-image\.mjs/);
   assert.match(doc.content, /note\/issues\/<issueId>-cover\.<ext>/);
   assert.match(doc.content, /\.hz-hero/);
+  assert.match(doc.content, /排除软广与厂商自吹/);
+  assert.match(doc.content, /OpenAI \/ Anthropic \/ DeepSeek \/ Google DeepMind \/ Gemini/);
   assert.match(doc.content, /目标 3 条/);
   assert.match(doc.content, /至少 2 条不同事件/);
   assert.match(doc.content, /在什么条件下不再成立/);
@@ -168,6 +170,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   const sourcesMd = await readSkillFile(workspace, 'hh-horizon', 'sources.md', {
     source: 'builtin',
   });
+  assert.match(sourcesMd, /选源底线：排除软广与利益相关厂商自吹/);
+  assert.match(sourcesMd, /严格排除软广/);
+  assert.match(sourcesMd, /权威研究机构一手源/);
   assert.match(sourcesMd, /中英文双语源兼备与按语言偏好侧重/);
   assert.match(sourcesMd, /中文读者（`zh-\*`）/);
   assert.match(sourcesMd, /英文读者（`en-\*`）/);
@@ -185,33 +190,36 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /中文 AI 核心实时发现源（重要）/);
   assert.match(sourcesMd, /可扩展源门户站（Discovery & Expansion Portals）/);
   for (const url of [
-    // 1) 大模型 & AI 前沿
+    // 1) 大模型 & AI 前沿（权威研究机构一手源 + 独立高信噪）
     'https://openai.com/news/rss.xml',
     'https://deepmind.google/blog/rss.xml',
+    'https://research.google/blog/rss/',
     'https://blog.google/innovation-and-ai/technology/ai/rss/',
+    'https://www.anthropic.com/news',
+    'https://www.anthropic.com/engineering',
+    'https://www.anthropic.com/research',
+    'https://api-docs.deepseek.com/zh-cn/updates',
+    'https://api-docs.deepseek.com/updates',
+    'https://github.com/deepseek-ai',
+    'https://huggingface.co/api/daily_papers',
     'https://huggingface.co/blog/feed.xml',
-    'https://developer.nvidia.com/blog/feed',
     'https://simonwillison.net/atom/everything/',
     'https://magazine.sebastianraschka.com/feed',
     'https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml',
     'https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml',
     'https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml',
     'https://aihot.news/en',
-    // 2) 软件工程、系统架构 & 开源生态
+    // 2) 软件工程、系统架构 & 开源生态（非厂商卖货）
     'https://hnrss.org/frontpage',
     'https://www.ruanyifeng.com/blog/atom.xml',
     'https://www.v2ex.com/api/topics/hot.json',
     'https://github.com/trending',
-    'https://blog.cloudflare.com/rss/',
-    'https://github.blog/feed/',
-    'https://vercel.com/atom',
-    'https://tech.meituan.com/atom.xml',
+    'https://tech.meituan.com/feed',
     'https://martinfowler.com/feed.atom',
     'https://newsletter.pragmaticengineer.com/feed',
     // 3) 产品、增长 & 设计工艺
     'https://www.nngroup.com/feed/rss/',
     'https://www.lennysnewsletter.com/feed',
-    'https://stripe.com/blog/feed.rss',
     'https://sspai.com/feed',
     'https://www.smashingmagazine.com/feed/',
     // 4) 商业战略 & 科技行业要闻
@@ -242,6 +250,21 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   ]) {
     assert.ok(sourcesMd.includes(url), `sources.md must include verified source ${url}`);
   }
+  // Self-interested commercial SaaS/cloud/infra vendor product blogs and stale feeds must NOT appear in default sources.md
+  for (const excludedSource of [
+    'blog.cloudflare.com',
+    'vercel.com/atom',
+    'developer.nvidia.com',
+    'github.blog/feed',
+    'stripe.com/blog',
+    'qwenlm.github.io',
+  ]) {
+    assert.equal(
+      sourcesMd.includes(excludedSource),
+      false,
+      `sources.md must exclude commercial vendor blog or stale feed ${excludedSource}`,
+    );
+  }
   assert.doesNotMatch(sourcesMd, /xgo\.ing|rsshub|anyfeeder/i);
   assert.match(sourcesMd, /72 小时/);
   assert.match(sourcesMd, /168 小时/);
@@ -260,7 +283,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /cold_start_insufficient_user_context/);
   assert.match(qaMd, /打破了哪个认知边界\/盲区/);
   assert.match(qaMd, /时效与复核谨慎/);
-  assert.match(qaMd, /热点覆盖、双语匹配与防重/);
+  assert.match(qaMd, /热点覆盖、反软广、双语匹配与防重/);
+  assert.match(qaMd, /软广 \/ 利益相关厂商推广硬拒稿/);
   assert.match(qaMd, /语言偏好/);
   assert.match(qaMd, /ledger\.mjs lookup/);
   assert.match(qaMd, /priorId/);

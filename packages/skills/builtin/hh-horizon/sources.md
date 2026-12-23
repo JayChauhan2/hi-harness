@@ -2,6 +2,12 @@
 
 `hh-horizon` 面向高价值、与读者判断直接相关的知识输入，**绝不仅限于 AI 或单一技术圈**。选题始终遵循活的内容 Spec（`note/preferences.md` + `note/sources.md`），先看读者需求再按预算从六大领域基线池抽样扫源，并回溯一手原文核实事实。
 
+> **选源底线：排除软广与利益相关厂商自吹（全领域 / 全语言适用）**
+>
+> - **默认源池剔除商业 SaaS / 云 / 基础设施厂商产品博客**：不将利益相关商业厂商的功能更新与卖货博客纳入默认轮询池；仅当用户在 `note/sources.md` 中明确点名要求时才纳入。
+> - **媒体聚合与官方博客同样严拒软广与水稿**：即便在中文媒体聚合（新智元、量子位、机器之心、极客公园、少数派等）及研究机构官方博客中，也**严格排除软广、商单、带货/返利推荐、公关通稿、融资软文、常规小功能宣传与未经独立佐证的厂商自吹**。
+> - **聚焦高价值与高影响力进展**：优先重磅发布、权威研究论文、可复核基准突破、深度工程/架构事故复盘，以及经独立来源交叉佐证的行业拐点变化。
+
 ## 1. 先看读者，再扫当天
 
 1. 先执行现有读账步骤（`ledger.mjs context`），读取 `preferences.md`、`sources.md` 与 `editions.jsonl`。
@@ -28,52 +34,49 @@
 
 ### 1) 大模型 & AI 前沿
 
-- **中文 AI 核心实时发现源（重要）**：
+- **权威研究机构一手源（仅抓重磅发布、技术报告、权威研究与核心工程文章，仍跳过常规商业 PR）**：
+  - OpenAI：`https://openai.com/news/rss.xml`（RSS，兼容 `openai.com/blog/rss.xml`）
+  - Google DeepMind：`https://deepmind.google/blog/rss.xml`（RSS）
+  - Google Research：`https://research.google/blog/rss/`（RSS）
+  - Google AI / Gemini：`https://blog.google/innovation-and-ai/technology/ai/rss/`（RSS）
+  - Anthropic（无官方 RSS；核查重磅发布、研究报告与核心工程长文时用浏览器辅助直读或一手核验）：`https://www.anthropic.com/news`、`https://www.anthropic.com/engineering`、`https://www.anthropic.com/research`
+  - DeepSeek（无官方 RSS；核查模型发布与重大更新时用浏览器辅助直读或一手核验）：`https://api-docs.deepseek.com/zh-cn/updates`、`https://api-docs.deepseek.com/updates`、`https://github.com/deepseek-ai`
+  - Hugging Face Daily Papers（官方 JSON API，由 `fetch-feed.mjs` 直接支持并自动按社区 `upvotes` 降序排序，信噪比远高于原始 arXiv RSS）：`https://huggingface.co/api/daily_papers`
+  - Hugging Face Blog（RSS；仅取重磅开源模型/工具发布与技术深文，跳过合作厂商推广文）：`https://huggingface.co/blog/feed.xml`
+- **中文 AI 核心实时发现源（重要）**（严格排除商单/软广/公关通稿，优先顺链核验一手论文或官方原文）：
   - 新智元：`https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml`
   - 量子位：`https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml`
   - 机器之心：`https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml`
-    （中文读者关注 AI / Agent 时的核心一线发现入口；涉及模型指标、价格或发布细节时优先顺链回溯一手原文核实）
-- **官方一手 RSS**：
-  - OpenAI：`https://openai.com/news/rss.xml`（兼容 `openai.com/blog/rss.xml`）
-  - Google DeepMind：`https://deepmind.google/blog/rss.xml`
-  - Google AI：`https://blog.google/innovation-and-ai/technology/ai/rss/`
-  - Hugging Face：`https://huggingface.co/blog/feed.xml`
-  - NVIDIA 开发者：`https://developer.nvidia.com/blog/feed`
-- **权威拆解与实践标杆**：
+- **英文独立高信噪拆解与热榜**：
   - Simon Willison：`https://simonwillison.net/atom/everything/`
-  - Sebastian Raschka：`https://magazine.sebastianraschka.com/feed`
-- **浏览器辅助热榜（有 `ego-browser` / `ego-lite` / `browser-use` 时直读）**：
-  - AIHot.news：`https://aihot.news/en`
+  - Ahead of AI（Sebastian Raschka）：`https://magazine.sebastianraschka.com/feed`
+  - AIHot.news（浏览器辅助热榜，有 `ego-browser` / `ego-lite` / `browser-use` 时直读）：`https://aihot.news/en`
 
 ### 2) 软件工程、系统架构 & 开源生态
 
 - **社区热榜与精选周刊**：
   - Hacker News 头版 RSS：`https://hnrss.org/frontpage`
-  - 阮一峰博客 / 周刊 Atom：`https://www.ruanyifeng.com/blog/atom.xml`
-  - V2EX 今日热门 JSON：`https://www.v2ex.com/api/topics/hot.json`
+  - 阮一峰的网络日志 / 周刊 Atom：`https://www.ruanyifeng.com/blog/atom.xml`
+  - V2EX 今日热门 JSON（仅用于议题发现）：`https://www.v2ex.com/api/topics/hot.json`
   - GitHub Trending：`https://github.com/trending`
-- **官方与宗师博客**：
-  - Cloudflare：`https://blog.cloudflare.com/rss/`
-  - GitHub：`https://github.blog/feed/`
-  - Vercel：`https://vercel.com/atom`
-  - 美团技术团队：`https://tech.meituan.com/atom.xml`
+- **独立架构与深度工程实践（非厂商卖货）**：
   - Martin Fowler：`https://martinfowler.com/feed.atom`
   - The Pragmatic Engineer：`https://newsletter.pragmaticengineer.com/feed`
+  - 美团技术团队（**仅按需启用**：当用户明确关注大型后端/分布式工程复盘时才查，不作默认 AI 新闻轮询）：`https://tech.meituan.com/feed`（兼容 `https://tech.meituan.com/atom.xml`）
 
 ### 3) 产品、增长 & 设计工艺
 
 - NN/g（Nielsen Norman Group）：`https://www.nngroup.com/feed/rss/`
 - Lenny's Newsletter：`https://www.lennysnewsletter.com/feed`
-- Stripe 官方博客：`https://stripe.com/blog/feed.rss`
-- 少数派：`https://sspai.com/feed`
 - Smashing Magazine：`https://www.smashingmagazine.com/feed/`
+- 少数派（严格排除商单软广与带货/返利推广，仅选深度产品与工作流观察）：`https://sspai.com/feed`
 
 ### 4) 商业战略 & 科技行业要闻
 
 - Techmeme RSS：`https://www.techmeme.com/feed.xml`
 - MIT Technology Review：`https://www.technologyreview.com/feed/`
 - Stratechery：`https://stratechery.com/feed/`
-- 极客公园：`https://wechat2rss.xlab.app/feed/1a5aec98e71c707c8ca092bc2c255b9d4bac477d.xml`
+- 极客公园（严格排除商单软广与融资通稿，核验一手原文）：`https://wechat2rss.xlab.app/feed/1a5aec98e71c707c8ca092bc2c255b9d4bac477d.xml`
 - 晚点 LatePost（必要时浏览器直读正文）：`https://www.latepost.com/`
 
 ### 5) 金融、宏观经济 & 资本市场

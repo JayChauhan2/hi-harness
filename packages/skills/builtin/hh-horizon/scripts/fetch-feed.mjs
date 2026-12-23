@@ -41,13 +41,13 @@ const SENSITIVE_QUERY_KEYS = new Set([
   'xsec_token',
 ]);
 
-const HELP_TEXT = `fetch-feed.mjs — Fetch & normalize standard RSS 2.0 / Atom 1.0 / JSON feeds (zero-dep, T2-lock & anti-SSRF)
+const HELP_TEXT = `fetch-feed.mjs — Fetch & normalize standard RSS 2.0 / Atom 1.0 / JSON Feed / V2EX / HF Daily Papers (zero-dep, T2-lock & anti-SSRF)
 
 Usage:
   node fetch-feed.mjs --url <https://...> --issue-id <issueId> [options]
 
 Flags:
-  --url <https://...>     Required. Public HTTPS RSS 2.0, Atom 1.0, or JSON feed URL (no credentials/tokens).
+  --url <https://...>     Required. Public HTTPS RSS 2.0, Atom 1.0, JSON feed, V2EX, or HF Daily Papers URL (no credentials/tokens).
   --issue-id <issueId>    Required. Issue ID checked against note/editions.jsonl internalStart T2 lock.
   --dir <goalDir>         Goal workspace directory (default: cwd).
   --save-raw <rel-path>   Optional. Atomically save raw XML/JSON inside --dir (e.g. note/drafts/<id>/feeds/hn.xml).
@@ -57,7 +57,7 @@ Flags:
   --help, -h              Print this help and exit 0.
 
 Output JSON (stdout):
-  {"ok":true,"format":"rss2|atom|json","feedTitle":"...","sourceUrl":"...","rawPath":"...|null","totalParsed":20,"count":10,"items":[{"title":"...","link":"https://...","publishedAt":"2026-12-23T07:00:00.000Z|null","summary":"<=200 chars","imageHint":"https://...|null"}]}
+  {"ok":true,"format":"rss2|atom|json|hf-daily-papers","feedTitle":"...","sourceUrl":"...","rawPath":"...|null","totalParsed":20,"count":10,"items":[{"title":"...","link":"https://...","publishedAt":"2026-12-23T07:00:00.000Z|null","summary":"<=200 chars","imageHint":"https://...|null"}]}
 
 Guardrails:
   - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), private/SSRF IPs, redirects > 3, > 5 MiB, or 12s timeout.
@@ -760,8 +760,56 @@ function parseJsonFeed(rawText, sourceUrl) {
     return { format: 'json', feedTitle, items };
   }
 
-  // 2) Public JSON array feed (e.g., V2EX /api/topics/hot.json)
+  // 2) Hugging Face Daily Papers API (https://huggingface.co/api/daily_papers)
   if (Array.isArray(parsed)) {
+    const hfPapers = parsed.filter(
+      (it) =>
+        it &&
+        typeof it === 'object' &&
+        !Array.isArray(it) &&
+        it.paper &&
+        typeof it.paper === 'object' &&
+        typeof it.paper.id === 'string' &&
+        it.paper.id.trim().length > 0,
+    );
+    if (hfPapers.length > 0) {
+      const items = hfPapers
+        .map((it) => {
+          const paper = it.paper;
+          const paperId = paper.id.trim();
+          const rawTitle =
+            typeof paper.title === 'string' && paper.title.trim()
+              ? paper.title
+              : typeof it.title === 'string'
+                ? it.title
+                : '';
+          const title = rawTitle.replace(/\s+/g, ' ').trim();
+          const link = `https://huggingface.co/papers/${encodeURIComponent(paperId)}`;
+          const publishedAt = normalizeIsoDate(
+            it.publishedAt ?? paper.publishedAt ?? paper.submittedOnDailyAt,
+          );
+          const body =
+            typeof paper.summary === 'string' && paper.summary.trim()
+              ? paper.summary
+              : typeof it.summary === 'string'
+                ? it.summary
+                : '';
+          const summary = cleanSummary(body);
+          const imageHint = normalizeHttpsImageHint(it.thumbnail ?? paper.thumbnail);
+          const upvotesNum = Number(paper.upvotes ?? 0);
+          const upvotes = Number.isFinite(upvotesNum) ? upvotesNum : 0;
+          return { title, link, publishedAt, summary, imageHint, upvotes };
+        })
+        .sort((a, b) => {
+          if (b.upvotes !== a.upvotes) return b.upvotes - a.upvotes;
+          const aTs = a.publishedAt ? Date.parse(a.publishedAt) : 0;
+          const bTs = b.publishedAt ? Date.parse(b.publishedAt) : 0;
+          return (Number.isFinite(bTs) ? bTs : 0) - (Number.isFinite(aTs) ? aTs : 0);
+        });
+      return { format: 'hf-daily-papers', feedTitle: 'Hugging Face Daily Papers', items };
+    }
+
+    // 3) Public JSON array feed (e.g., V2EX /api/topics/hot.json)
     const validObjects = parsed.filter(
       (it) => it && typeof it === 'object' && !Array.isArray(it) && typeof it.title === 'string',
     );

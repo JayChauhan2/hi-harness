@@ -51,7 +51,16 @@ test('all 4 hh-horizon scripts support --help / -h cleanly with exit code 0 and 
     [
       fetchFeedScript,
       ['--help'],
-      ['--url', '--issue-id', '--save-raw', '--limit', '--since-hours', 'ERR_NOT_A_FEED'],
+      [
+        '--url',
+        '--issue-id',
+        '--save-raw',
+        '--limit',
+        '--since-hours',
+        'HF Daily Papers',
+        'hf-daily-papers',
+        'ERR_NOT_A_FEED',
+      ],
     ],
     [fetchFeedScript, ['-h'], ['--save-raw']],
     [
@@ -222,6 +231,95 @@ test('parseFeedContent normalizes RSS 2.0, Atom 1.0, JSON Feed 1.1, and V2EX JSO
       (err) => err?.code === 'ERR_NOT_A_FEED' && /browser tools/i.test(err.reason),
     );
   }
+});
+
+test('fetchFeed normalizes Hugging Face Daily Papers sorted by upvotes descending before --limit', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-hf-papers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const rawHfPayload = JSON.stringify([
+    {
+      publishedAt: '2026-12-23T06:00:00.000Z',
+      thumbnail: 'https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.00001.png',
+      paper: {
+        id: '2612.00001',
+        title: 'Low-Upvote Paper First in Raw Order',
+        summary: 'Raw API is not sorted by upvotes.',
+        upvotes: 12,
+      },
+    },
+    {
+      publishedAt: '2026-12-23T04:00:00.000Z',
+      thumbnail: 'https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.00002.png',
+      paper: {
+        id: '2612.00002',
+        title: 'Landmark Sparse Attention Paper',
+        summary: 'Cuts KV cache memory by 60% with verified long-context recall.',
+        upvotes: 184,
+      },
+    },
+    {
+      publishedAt: '2026-12-23T07:00:00.000Z',
+      thumbnail: 'https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.00003.png',
+      paper: {
+        id: '2612.00003',
+        title: 'Tied Upvote Newer Paper',
+        summary: 'Newer paper wins tie-break on publishedAt.',
+        upvotes: 75,
+      },
+    },
+    {
+      publishedAt: '2026-12-23T02:00:00.000Z',
+      thumbnail: 'http://insecure.example.org/ignore.png',
+      paper: {
+        id: '2612.00004',
+        title: 'Tied Upvote Older Paper',
+        summary: 'Older paper comes after newer on upvote tie.',
+        upvotes: 75,
+      },
+    },
+  ]);
+
+  const res = await fetchFeed({
+    url: 'https://huggingface.co/api/daily_papers',
+    dir,
+    issueId: '2026-12-23',
+    limit: 2,
+    sinceHours: 24,
+    now: '2026-12-23T08:00:00Z',
+    lookup: publicLookup,
+    fetchImpl: async () => makeResponse(rawHfPayload, 200, { 'content-type': 'application/json' }),
+  });
+
+  assert.equal(res.ok, true);
+  assert.equal(res.format, 'hf-daily-papers');
+  assert.equal(res.feedTitle, 'Hugging Face Daily Papers');
+  assert.equal(res.totalParsed, 4);
+  assert.equal(res.count, 2);
+  assert.deepEqual(res.items, [
+    {
+      title: 'Landmark Sparse Attention Paper',
+      link: 'https://huggingface.co/papers/2612.00002',
+      publishedAt: '2026-12-23T04:00:00.000Z',
+      summary: 'Cuts KV cache memory by 60% with verified long-context recall.',
+      imageHint: 'https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.00002.png',
+      upvotes: 184,
+    },
+    {
+      title: 'Tied Upvote Newer Paper',
+      link: 'https://huggingface.co/papers/2612.00003',
+      publishedAt: '2026-12-23T07:00:00.000Z',
+      summary: 'Newer paper wins tie-break on publishedAt.',
+      imageHint: 'https://cdn-thumbnails.huggingface.co/social-thumbnails/papers/2612.00003.png',
+      upvotes: 75,
+    },
+  ]);
+
+  // Verify insecure http:// thumbnail is stripped to null when included via higher limit
+  const parsedAll = parseFeedContent(rawHfPayload, 'https://huggingface.co/api/daily_papers');
+  assert.equal(parsedAll.items[2].title, 'Tied Upvote Older Paper');
+  assert.equal(parsedAll.items[2].imageHint, null);
+  assert.equal(parsedAll.items[3].upvotes, 12);
 });
 
 test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --limit, and --since-hours', async (t) => {
