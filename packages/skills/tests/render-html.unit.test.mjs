@@ -241,7 +241,7 @@ test('render-html compiles all 4 registers x 2 languages with strict offline, CS
       ]);
 
       const rawBytes = await readFile(outPath);
-      assert.ok(rawBytes.byteLength <= 524_288, 'HTML must stay <= 512 KiB');
+      assert.ok(rawBytes.byteLength <= 819_200, 'HTML must stay <= 800 KiB');
       const html = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
 
       // Strict offline / sandbox security invariants
@@ -266,6 +266,10 @@ test('render-html compiles all 4 registers x 2 languages with strict offline, CS
       assert.match(html, /<div class="dr-table-wrap"><table>/);
 
       if (register === 'method') {
+        // User-facing slot 2 badge must be 深度洞见 / Deep Insight (not 深度方法论 / Deep Method).
+        const expectedBadge = lang === 'zh-CN' ? '深度洞见' : 'Deep Insight';
+        assert.match(html, new RegExp(`<span class="dr-slot-badge">${expectedBadge}<\\/span>`));
+        assert.doesNotMatch(html, /深度方法论|Deep Method/);
         // Step-circle styles must scope strictly to section > ol so footer .dr-ref-list stays clean.
         assert.match(html, /\.dr-article\[data-register='method'\] section > ol\s*\{/);
         assert.match(html, /\.dr-article\[data-register='method'\] section > ol > li\s*\{/);
@@ -294,6 +298,10 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
   const srcHtml = `<article data-register="method">
   <h1>Local Diagram Embedding</h1>
   <p>Lead summary referencing a primary source<cite data-ref="1.1"></cite>.</p>
+  <figure>
+    <img data-local-src="note/drafts/chart.png" alt="Hero banner benchmark swatch" />
+    <figcaption>Top-level hero banner (Source: Primary Report).</figcaption>
+  </figure>
   <section>
     <h2>Embedded Figure</h2>
     <figure>
@@ -322,9 +330,34 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
   ]);
   assert.equal(res.status, 0, JSON.stringify(res.json));
   const html = await readFile(outPath, 'utf8');
-  assert.match(html, /<img src="data:image\/png;base64,iVBORw0KGgo/);
+  assert.match(html, /<figure class="dr-hero">\s*<img src="data:image\/png;base64,iVBORw0KGgo/);
+  assert.match(html, /figure\.dr-hero\s*\{/);
+  assert.match(html, /section figure img\s*\{/);
+  // In-section figure stays plain <figure> without dr-hero class
+  assert.match(html, /<h2>Embedded Figure<\/h2>\s*<figure>\s*<img src="data:image\/png;base64,/);
   assert.match(html, /--dr-accent: #224466;/);
   assert.doesNotMatch(html, /\bsrc\s*=\s*["']https?:\/\//i);
+
+  // Verify 800 KiB budget accepts ~550 KiB output (above old 512 KiB cap)
+  const mediumSrc = join(noteDir, 'drafts', 'medium-550k.src.html');
+  const mediumOut = join(noteDir, 'issues', 'medium-550k.html');
+  await writeFile(
+    mediumSrc,
+    `<article data-register="brief"><h1>Medium</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(550_000)}</p></section></article>`,
+    'utf8',
+  );
+  const mediumRes = runRender([
+    '--src',
+    mediumSrc,
+    '--meta',
+    metaPath,
+    '--out',
+    mediumOut,
+    '--note-dir',
+    noteDir,
+  ]);
+  assert.equal(mediumRes.status, 0, JSON.stringify(mediumRes.json));
+  assert.ok(mediumRes.json.bytes > 524_288 && mediumRes.json.bytes <= 819_200);
 });
 
 test('render-html rejects all unsafe HTML, SVG, citations, local images, user CSS, and oversized output without writing --out', async (t) => {
@@ -428,8 +461,33 @@ test('render-html rejects all unsafe HTML, SVG, citations, local images, user CS
       'ERR_LOCAL_IMAGE_TOO_LARGE',
     ],
     [
-      'oversized-html-512k',
-      `<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(530_000)}</p></section></article>`,
+      'hero-before-lead',
+      '<article data-register="brief"><h1>T</h1><figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>t</title><desc>d</desc></svg><figcaption>c</figcaption></figure><p>Lead</p><section><h2>S</h2><p>Body</p></section></article>',
+      'ERR_INVALID_STRUCTURE',
+    ],
+    [
+      'hero-multiple-figures',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>t</title><desc>d</desc></svg><figcaption>c1</figcaption></figure><figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>t2</title><desc>d2</desc></svg><figcaption>c2</figcaption></figure><section><h2>S</h2><p>Body</p></section></article>',
+      'ERR_INVALID_STRUCTURE',
+    ],
+    [
+      'hero-after-section',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p>Body</p></section><figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>t</title><desc>d</desc></svg><figcaption>c</figcaption></figure></article>',
+      'ERR_INVALID_STRUCTURE',
+    ],
+    [
+      'hero-without-section',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>t</title><desc>d</desc></svg><figcaption>c</figcaption></figure></article>',
+      'ERR_INVALID_STRUCTURE',
+    ],
+    [
+      'hero-missing-figcaption',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><figure><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><title>t</title><desc>d</desc></svg></figure><section><h2>S</h2><p>Body</p></section></article>',
+      'ERR_MISSING_FIGCAPTION',
+    ],
+    [
+      'oversized-html-800k',
+      `<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(830_000)}</p></section></article>`,
       'ERR_OUTPUT_TOO_LARGE',
     ],
   ];

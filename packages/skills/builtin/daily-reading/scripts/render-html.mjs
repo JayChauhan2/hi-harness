@@ -5,7 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-const MAX_OUTPUT_BYTES = 524_288; // 512 KiB
+const MAX_OUTPUT_BYTES = 819_200; // 800 KiB (224 KiB below Desktop's 1 MiB preview cap)
 const MAX_LOCAL_IMAGE_BYTES = 204_800; // 200 KiB
 const REGISTERS = new Set(['brief', 'method', 'editorial', 'field-notes']);
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -1047,7 +1047,7 @@ async function validateAndTransformArticle(rootChildren, meta, workspaceDir) {
       '<article> must contain <h1>, lead <p>, and at least one <section>.',
     );
   }
-  const [h1Node, leadNode, ...sectionNodes] = topElems;
+  const [h1Node, leadNode, ...restTopNodes] = topElems;
   if (h1Node.name !== 'h1' || !textContent(h1Node).trim()) {
     throw new RenderError(
       'ERR_INVALID_STRUCTURE',
@@ -1062,12 +1062,25 @@ async function validateAndTransformArticle(rootChildren, meta, workspaceDir) {
       'Second child of <article> must be a non-empty lead <p>.',
     );
   }
+  let heroFigureNode = null;
+  let sectionNodes = restTopNodes;
+  if (restTopNodes[0]?.name === 'figure') {
+    heroFigureNode = restTopNodes[0];
+    sectionNodes = restTopNodes.slice(1);
+  }
+  if (sectionNodes.length === 0) {
+    throw new RenderError(
+      'ERR_INVALID_STRUCTURE',
+      article.loc,
+      '<article> must contain at least one <section> after lead <p> (and optional hero <figure>).',
+    );
+  }
   for (const sec of sectionNodes) {
     if (sec.name !== 'section') {
       throw new RenderError(
         'ERR_INVALID_STRUCTURE',
         sec.loc,
-        `Children after lead <p> in <article> must be <section> elements, found "<${sec.name}>".`,
+        `Children after lead <p> (and at most one optional hero <figure>) in <article> must be <section> elements, found "<${sec.name}>".`,
       );
     }
     const secElems = sec.children.filter((c) => c.type === 'element');
@@ -1273,6 +1286,7 @@ async function validateAndTransformArticle(rootChildren, meta, workspaceDir) {
     register,
     h1Text: textContent(h1Node).trim(),
     leadNode,
+    heroFigureNode,
     citations,
   };
 }
@@ -1290,7 +1304,7 @@ function serializeSvgNode(node) {
   return `<${node.name}${attrStr}>${node.children.map(serializeSvgNode).join('')}</${node.name}>`;
 }
 
-function serializeHtmlNode(node, leadNode) {
+function serializeHtmlNode(node, leadNode, heroFigureNode) {
   if (node.type === 'text') return escapeHtml(node.text);
   if (node.ns === 'svg') return serializeSvgNode(node);
 
@@ -1301,9 +1315,12 @@ function serializeHtmlNode(node, leadNode) {
     return `<img src="${escapeHtml(node.resolvedSrc)}" alt="${escapeHtml(node.resolvedAlt)}" />`;
   }
 
-  const inner = node.children.map((c) => serializeHtmlNode(c, leadNode)).join('');
+  const inner = node.children.map((c) => serializeHtmlNode(c, leadNode, heroFigureNode)).join('');
   if (node === leadNode) {
     return `<p class="dr-lead">${inner}</p>`;
+  }
+  if (node === heroFigureNode) {
+    return `<figure class="dr-hero">${inner}</figure>`;
   }
   if (node.name === 'table') {
     return `<div class="dr-table-wrap"><table>${inner}</table></div>`;
@@ -1325,8 +1342,8 @@ function renderMasthead(meta) {
         ? '高价值资讯'
         : 'Daily Brief'
       : isZh
-        ? '深度方法论'
-        : 'Deep Method';
+        ? '深度洞见'
+        : 'Deep Insight';
   const dateText = (meta.publishedDate ?? meta.issueId).trim();
   const parts = [
     `<span class="dr-slot-badge">${escapeHtml(slotLabel)}</span>`,
@@ -1436,11 +1453,8 @@ async function main() {
     const meta = validateMeta(metaParsed);
 
     const ast = parseSourceHtml(srcRaw);
-    const { article, register, h1Text, leadNode, citations } = await validateAndTransformArticle(
-      ast,
-      meta,
-      workspaceDir,
-    );
+    const { article, register, h1Text, leadNode, heroFigureNode, citations } =
+      await validateAndTransformArticle(ast, meta, workspaceDir);
 
     const [baseCss, registerCss] = await Promise.all([
       readFile(path.join(stylesDir, 'base.css'), 'utf8'),
@@ -1468,7 +1482,9 @@ async function main() {
 
     const titleText =
       typeof meta.title === 'string' && meta.title.trim().length > 0 ? meta.title.trim() : h1Text;
-    const articleInner = article.children.map((c) => serializeHtmlNode(c, leadNode)).join('');
+    const articleInner = article.children
+      .map((c) => serializeHtmlNode(c, leadNode, heroFigureNode))
+      .join('');
     const mastheadHtml = renderMasthead(meta);
     const coverageHtml = renderCoverageNote(meta);
     const refsHtml = renderReferencesFooter(citations, meta);
@@ -1506,7 +1522,7 @@ async function main() {
       throw new RenderError(
         'ERR_OUTPUT_TOO_LARGE',
         flags.out,
-        `Compiled HTML is ${outputBytes.byteLength} bytes, exceeding the 512 KiB (${MAX_OUTPUT_BYTES} bytes) limit.`,
+        `Compiled HTML is ${outputBytes.byteLength} bytes, exceeding the 800 KiB (${MAX_OUTPUT_BYTES} bytes) limit.`,
       );
     }
 

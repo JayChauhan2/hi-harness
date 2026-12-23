@@ -50,14 +50,34 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(doc.content, /hh-goal\/playbooks\/delegate\.md/);
   assert.match(doc.content, /internalStart/);
 
-  // Content-quality contracts in SKILL.md (multi-item news digest, decision-first method, Feed card rules)
+  // Content-quality contracts in SKILL.md (purpose-first, cold-start method skip, visuals/hero/cover, news digest, Feed card)
+  assert.match(doc.content, /目的先行与认知破界北极星/);
+  assert.match(doc.content, /打破一个认知边界或盲区/);
+  assert.match(doc.content, /cold_start_insufficient_user_context/);
+  assert.match(doc.content, /fetch-image\.mjs/);
+  assert.match(doc.content, /note\/issues\/<YYYY-MM-DD>-cover\.<ext>/);
+  assert.match(doc.content, /\.dr-hero/);
   assert.match(doc.content, /目标 3 条/);
   assert.match(doc.content, /至少 2 条不同事件/);
   assert.match(doc.content, /类比失效边界/);
-  assert.match(doc.content, /从读者要做的决定开场/);
+  assert.match(doc.content, /深度洞见/);
+  assert.match(doc.content, /Deep Insight/);
   assert.match(doc.content, /建议 30 字内/);
   assert.match(doc.content, /首屏禁区/);
   assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
+
+  // Editorial layout playbook checks (hero banner, fetch-image.mjs, 800 KiB budget)
+  const layoutMd = await readSkillFile(
+    workspace,
+    'daily-reading',
+    'playbooks/editorial-layout.md',
+    {
+      source: 'builtin',
+    },
+  );
+  assert.match(layoutMd, /fetch-image\.mjs/);
+  assert.match(layoutMd, /\.dr-hero/);
+  assert.match(layoutMd, /800 KiB/);
 
   // Freshness, real-time discovery entrypoints, omission check, and T2 append slot in sources.md
   const sourcesMd = await readSkillFile(workspace, 'daily-reading', 'sources.md', {
@@ -81,7 +101,7 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(sourcesMd, /禁止用“跨界”当作排除热门主业的理由/);
   assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);
 
-  // Binary 1/0 reader-first QA gates (N1-N3, M1, C1-C2) + preserved technical/visual checks & schema
+  // Binary 1/0 reader-first QA gates (N1-N3, M1, C1-C2) + purpose/cold-start + visuals/cover + preserved schema
   const qaMd = await readSkillFile(workspace, 'daily-reading', 'playbooks/qa-review.md', {
     source: 'builtin',
   });
@@ -89,11 +109,16 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   for (const gate of ['**N1**', '**N2**', '**N3**', '**M1**', '**C1**', '**C2**']) {
     assert.ok(qaMd.includes(gate), `playbooks/qa-review.md must define binary gate ${gate}`);
   }
+  assert.match(qaMd, /cold_start_insufficient_user_context/);
+  assert.match(qaMd, /打破了哪个认知边界\/盲区/);
+  assert.match(qaMd, /goals_publish_progress\.cover/);
+  assert.match(qaMd, /\.dr-hero/);
+  assert.match(qaMd, /≤ 800 KiB/);
   assert.match(qaMd, /禁止平均分抵消/);
   assert.match(qaMd, /绝不把同会话自评当成人类喜欢的证据/);
   assert.match(qaMd, /"checkedDimensions"/);
   assert.ok(
-    qaMd.indexOf('**N1**') < qaMd.indexOf('### A. 视觉、内联 SVG 与配图准确性'),
+    qaMd.indexOf('**N1**') < qaMd.indexOf('### A. 视觉、头图、内联 SVG 与封面准确性'),
     'Binary reader-first QA gates must precede the technical/visual checklist',
   );
 
@@ -109,6 +134,7 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
     'assets/styles/editorial.css',
     'assets/styles/field-notes.css',
     'scripts/ledger.mjs',
+    'scripts/fetch-image.mjs',
     'scripts/render-html.mjs',
   ];
 
@@ -127,7 +153,11 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   }
 
   // Scripts must use Node.js built-ins only (zero external npm dependencies).
-  for (const script of ['scripts/ledger.mjs', 'scripts/render-html.mjs']) {
+  for (const script of [
+    'scripts/ledger.mjs',
+    'scripts/fetch-image.mjs',
+    'scripts/render-html.mjs',
+  ]) {
     const raw = await readFile(join(skillDir, script), 'utf8');
     const imports = [...raw.matchAll(/^\s*import\s+(?:[\s\S]*?\s+from\s+)?['"]([^'"]+)['"]/gm)].map(
       (match) => match[1],

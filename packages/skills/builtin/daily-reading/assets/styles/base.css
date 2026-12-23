@@ -218,6 +218,45 @@ figure img {
   margin: 0 auto;
 }
 
+figure.dr-hero {
+  padding: 0;
+  overflow: hidden;
+  margin: 0 0 26px;
+  border: 1px solid var(--dr-border);
+  border-radius: calc(var(--dr-radius) + 2px);
+  background-color: var(--dr-surface);
+}
+
+figure.dr-hero img {
+  width: 100%;
+  max-height: 360px;
+  object-fit: cover;
+  display: block;
+}
+
+figure.dr-hero svg {
+  width: 100%;
+  height: auto;
+  display: block;
+  padding: 14px;
+}
+
+figure.dr-hero figcaption {
+  margin: 0;
+  padding: 10px 14px;
+  background-color: var(--dr-surface-alt);
+  border-top: 1px solid var(--dr-border);
+  font-size: 0.82rem;
+}
+
+section figure img {
+  width: 100%;
+  max-height: 420px;
+  object-fit: contain;
+  background-color: var(--dr-surface-alt);
+  border-radius: calc(var(--dr-radius) - 2px);
+}
+
 figcaption {
   margin-top: 10px;
   font-size: 0.84rem;
@@ -375,6 +414,10 @@ cite.dr-cite {
 
   figure {
     padding: 10px;
+  }
+
+  figure.dr-hero img {
+    max-height: 240px;
   }
 
   th,
