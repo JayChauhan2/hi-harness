@@ -1,12 +1,16 @@
 import {
+  ApplicationError,
   dataScopeKey,
   formatTaskTime,
   hostTimezone,
+  resolveTaskTime,
   type RequestContext,
   type Task,
   type TaskOwner,
+  type ToolOrigin,
 } from '@hi-harness/contracts';
 import type { ConversationService } from '@hi-harness/conversations';
+import { createGoalTaskService, type GoalTaskService } from '@hi-harness/goals';
 import {
   HUMAN_TASK_NOTICES_COLLECTION,
   HUMAN_TASK_NOTICES_PENDING_COLLECTION,
@@ -14,6 +18,7 @@ import {
   type PendingHumanTaskNoticeInput,
   type PendingHumanTaskNoticeMarker,
   type SqliteStorageHandle,
+  type StoredRecord,
 } from '@hi-harness/storage';
 import type { DisplayLanguage } from '../schedules/default-schedule-text.js';
 
@@ -80,21 +85,43 @@ export function formatHumanTaskCreatedNotice(input: {
 
 export const HUMAN_TASK_NOTICE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const HUMAN_TASK_NOTICE_PRUNE_MAX_PAGES = 50;
+const DELIVER_CONFLICT_MAX_ATTEMPTS = 3;
+
+export type HumanTaskMainNoticeStatus = 'synced' | 'sync_failed' | 'main_background_pending';
+
+export type HostTaskCreationInput = Omit<
+  Parameters<GoalTaskService['createTask']>[1],
+  'pendingNotice' | 'creationReceipt'
+> & {
+  origin?: ToolOrigin;
+  userTaskAction?: boolean;
+};
+
+export type HostTaskCreationResult =
+  | Exclude<Awaited<ReturnType<GoalTaskService['createTask']>>, { status: 'created' }>
+  | (Extract<Awaited<ReturnType<GoalTaskService['createTask']>>, { status: 'created' }> & {
+      mainNotice?: HumanTaskMainNoticeStatus;
+    });
 
 /**
- * Reconciles host-persisted pending Main notices for Goal background human Task creations.
- * Delivery reads the frozen notice intent from SQLite and reconciles independently of tool replay.
+ * Host-level coordinator for human-task creation side effects (atomic pending Main notices for
+ * Goal background creations, host creation receipts for Main turns, single-transaction delivery,
+ * startup reconciliation, and bounded TTL pruning).
  */
 export function createHumanTaskNoticeSync(options: {
   storage: SqliteStorageHandle;
+  operations?: GoalTaskService;
   conversations: ConversationService | (() => ConversationService);
   locale: () => Promise<DisplayLanguage> | DisplayLanguage;
   timezone?: string;
   now?: () => Date;
   retentionMs?: number;
+  /** Optional test hook invoked inside the delivery transaction after reading a pending notice, before append. */
+  beforeAppendAttempt?(taskId: string): Promise<void>;
   onError?(error: unknown): void;
 }) {
   const { storage } = options;
+  const operations = options.operations ?? createGoalTaskService(storage);
   const now = options.now ?? (() => new Date());
   const retentionMs = options.retentionMs ?? HUMAN_TASK_NOTICE_RETENTION_MS;
   const resolveConversations = () =>
@@ -124,41 +151,60 @@ export function createHumanTaskNoticeSync(options: {
   }
 
   async function deliverOnce(context: RequestContext, taskId: string): Promise<boolean> {
-    const initial = await storage.transaction(context, async (tx) => {
-      const row = await tx.get<HumanTaskNoticeRecord>(HUMAN_TASK_NOTICES_COLLECTION, taskId);
-      if (!row || row.value.principalId !== context.principalId) return null;
-      if (row.value.status === 'delivered') {
-        if (await tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId)) {
-          await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
-        }
-      }
-      return row.value;
-    });
-    if (!initial) return false;
-    if (initial.status === 'delivered') return true;
-    const message = await resolveConversations().appendExternalMessage(context, {
-      conversationId: initial.conversationId,
-      messageKey: initial.messageKey,
-      sourceRef: initial.sourceRef,
-      text: initial.text,
-    });
-    await storage.transaction(context, async (tx) => {
-      const row = await tx.get<HumanTaskNoticeRecord>(HUMAN_TASK_NOTICES_COLLECTION, taskId);
-      if (row && row.value.status !== 'delivered') {
-        await tx.put(HUMAN_TASK_NOTICES_COLLECTION, {
-          id: taskId,
-          expectedRevision: row.revision,
-          value: {
-            ...row.value,
-            status: 'delivered',
-            messageId: message.messageId,
-            deliveredAt: now().toISOString(),
+    for (let attempt = 0; attempt < DELIVER_CONFLICT_MAX_ATTEMPTS; attempt++) {
+      let alreadyDelivered = false;
+      let preparedRow: StoredRecord<HumanTaskNoticeRecord> | null = null;
+      try {
+        const message = await resolveConversations().appendExternalMessageIf(context, {
+          async prepare(tx) {
+            const row = await tx.get<HumanTaskNoticeRecord>(HUMAN_TASK_NOTICES_COLLECTION, taskId);
+            if (!row || row.value.principalId !== context.principalId) return null;
+            if (row.value.status === 'delivered') {
+              if (await tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId)) {
+                await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
+              }
+              alreadyDelivered = true;
+              return null;
+            }
+            preparedRow = row;
+            await options.beforeAppendAttempt?.(taskId);
+            return {
+              conversationId: row.value.conversationId,
+              messageKey: row.value.messageKey,
+              sourceRef: row.value.sourceRef,
+              text: row.value.text,
+            };
+          },
+          async onAppended(tx, appended) {
+            if (preparedRow) {
+              await tx.put(HUMAN_TASK_NOTICES_COLLECTION, {
+                id: taskId,
+                expectedRevision: preparedRow.revision,
+                value: {
+                  ...preparedRow.value,
+                  status: 'delivered',
+                  messageId: appended.messageId,
+                  deliveredAt: now().toISOString(),
+                },
+              });
+            }
+            await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
           },
         });
+        return message !== null || alreadyDelivered;
+      } catch (error) {
+        if (
+          error instanceof ApplicationError &&
+          error.code === 'conflict' &&
+          error.message === 'revision_conflict' &&
+          attempt < DELIVER_CONFLICT_MAX_ATTEMPTS - 1
+        ) {
+          continue;
+        }
+        throw error;
       }
-      await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
-    });
-    return true;
+    }
+    return false;
   }
 
   function deliver(context: RequestContext, taskId: string): Promise<boolean> {
@@ -170,6 +216,92 @@ export function createHumanTaskNoticeSync(options: {
     });
     inFlight.set(key, work);
     return work;
+  }
+
+  async function createTask(
+    context: RequestContext,
+    input: HostTaskCreationInput,
+  ): Promise<HostTaskCreationResult> {
+    const { origin, userTaskAction, ...taskFields } = input;
+    const isHumanTask = taskFields.worker === 'human';
+    const shouldSyncToMain =
+      isHumanTask &&
+      !userTaskAction &&
+      origin?.goalSession === true &&
+      origin.trigger?.kind !== 'human';
+    const shouldPersistMainCreationReceipt =
+      isHumanTask && !userTaskAction && Boolean(origin) && origin?.goalSession !== true;
+
+    let pendingNotice: PendingHumanTaskNoticeInput | undefined;
+    let syncFailed = false;
+    if (shouldSyncToMain) {
+      let resolvedDueAt: string | null = null;
+      if (taskFields.dueAt) {
+        try {
+          resolvedDueAt = resolveTaskTime(taskFields.dueAt);
+        } catch (error) {
+          if (error instanceof RangeError) {
+            throw new ApplicationError('invalid_request', '时间或时区无效');
+          }
+          throw error;
+        }
+      }
+      try {
+        pendingNotice = await prepare(context, {
+          title: taskFields.title,
+          description: taskFields.description,
+          dueAt: resolvedDueAt,
+          owner: taskFields.owner,
+        });
+      } catch (error) {
+        syncFailed = true;
+        options.onError?.(error);
+      }
+    }
+
+    const created = await operations.createTask(context, {
+      ...taskFields,
+      ...(pendingNotice ? { pendingNotice } : {}),
+      ...(shouldPersistMainCreationReceipt
+        ? {
+            creationReceipt: {
+              principalId: context.principalId,
+              conversationId: origin!.conversationId,
+              runId: origin!.runId,
+            },
+          }
+        : {}),
+    });
+    if (created.status !== 'created') return created;
+
+    let syncedToMain = false;
+    if (shouldSyncToMain) {
+      try {
+        syncedToMain = await deliver(context, created.task.taskId);
+        syncFailed = !syncedToMain;
+      } catch (error) {
+        syncFailed = true;
+        options.onError?.(error);
+      }
+    }
+
+    const isMainBackground =
+      Boolean(origin) && origin?.goalSession !== true && origin?.trigger?.kind !== 'human';
+    const mainNotice: HumanTaskMainNoticeStatus | undefined =
+      created.task.worker === 'human' && !userTaskAction
+        ? syncedToMain
+          ? 'synced'
+          : syncFailed
+            ? 'sync_failed'
+            : isMainBackground
+              ? 'main_background_pending'
+              : undefined
+        : undefined;
+
+    return {
+      ...created,
+      ...(mainNotice ? { mainNotice } : {}),
+    };
   }
 
   async function resume(context: RequestContext): Promise<void> {
@@ -228,6 +360,7 @@ export function createHumanTaskNoticeSync(options: {
   }
 
   return {
+    createTask,
     prepare,
     deliver,
     resume,

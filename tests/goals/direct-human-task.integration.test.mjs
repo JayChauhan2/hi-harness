@@ -42,6 +42,7 @@ async function openInstance(root, options = {}) {
   let locale = options.locale ?? 'zh-CN';
   let appendMode = options.appendMode ?? 'normal';
   let appendCalls = 0;
+  let beforeAppendAttempt = options.beforeAppendAttempt;
   const storage = await openSqliteStorage({ dataRoot: root });
   const rawConversations = createConversationService({
     storage,
@@ -50,13 +51,30 @@ async function openInstance(root, options = {}) {
   });
   const conversations = {
     ...rawConversations,
-    async appendExternalMessage(ctx, input) {
-      appendCalls++;
-      if (appendMode === 'fail-before-append') {
-        throw new Error('simulated_crash_before_append');
-      }
-      const message = await rawConversations.appendExternalMessage(ctx, input);
-      if (appendMode === 'fail-after-append') {
+    async appendExternalMessageIf(ctx, appendOptions) {
+      let preparedInput = null;
+      const message = await rawConversations.appendExternalMessageIf(ctx, {
+        async prepare(tx) {
+          const input = await appendOptions.prepare(tx);
+          if (!input) return null;
+          preparedInput = input;
+          appendCalls++;
+          if (appendMode === 'fail-before-append') {
+            throw new Error('simulated_crash_before_append');
+          }
+          return input;
+        },
+        async onAppended(tx, appended) {
+          if (appendMode === 'legacy-fail-before-receipt') {
+            return;
+          }
+          await appendOptions.onAppended?.(tx, appended);
+        },
+      });
+      if (
+        preparedInput &&
+        (appendMode === 'fail-after-append' || appendMode === 'legacy-fail-before-receipt')
+      ) {
         throw new Error('simulated_crash_after_append');
       }
       return message;
@@ -68,6 +86,9 @@ async function openInstance(root, options = {}) {
     locale: () => locale,
     timezone: 'Asia/Shanghai',
     ...(options.now ? { now: options.now } : {}),
+    beforeAppendAttempt: async (taskId) => {
+      await beforeAppendAttempt?.(taskId);
+    },
   });
   const tools = createGoalToolService(storage, {
     async taskOwner(ctx, origin) {
@@ -76,7 +97,7 @@ async function openInstance(root, options = {}) {
         ? { goalId: conv.goalId }
         : { conversationId: conv.conversationId };
     },
-    humanTaskNotice: humanTaskNotices,
+    createTask: humanTaskNotices.createTask,
   });
   return {
     storage,
@@ -90,6 +111,9 @@ async function openInstance(root, options = {}) {
     },
     setAppendMode(mode) {
       appendMode = mode;
+    },
+    setBeforeAppendAttempt(fn) {
+      beforeAppendAttempt = fn;
     },
     async close() {
       await humanTaskNotices.drain();
@@ -473,7 +497,7 @@ test('Goal background crash after appendExternalMessage commits and before deliv
     checkAt: null,
   };
 
-  // Crash window 2: appendExternalMessage commits durably, then Runtime crashes before marking delivered or returning tool result.
+  // Crash window 2a: atomic append+receipt commits durably, then Runtime crashes before returning tool result.
   f.setAppendMode('fail-after-append');
   const crashA = await f.tools.invoke(context, {
     name: 'tasks_create',
@@ -485,6 +509,8 @@ test('Goal background crash after appendExternalMessage commits and before deliv
   assert.equal(crashA.isError, false);
   assert.equal(crashA.output.syncedToMain, undefined);
 
+  // Crash window 2b: external message committed while notice record remained pending (pre-atomic recovery path).
+  f.setAppendMode('legacy-fail-before-receipt');
   const crashB = await f.tools.invoke(context, {
     name: 'tasks_create',
     callId: 'after-b',
@@ -495,7 +521,7 @@ test('Goal background crash after appendExternalMessage commits and before deliv
   assert.equal(crashB.isError, false);
   assert.equal(crashB.output.syncedToMain, undefined);
 
-  // Main ALREADY has both messages, while both notice records are still pending!
+  // Main ALREADY has both messages: A is atomically delivered, B is still pending (legacy partial state).
   const beforeRestart = await f.conversations.snapshot(context);
   const preMessages = beforeRestart.messages.filter(
     (m) => m.conversationId === f.main.conversationId,
@@ -504,7 +530,11 @@ test('Goal background crash after appendExternalMessage commits and before deliv
   const noticeA = await f.storage.transaction(context, (tx) =>
     tx.get(HUMAN_TASK_NOTICES_COLLECTION, crashA.output.taskId),
   );
-  assert.equal(noticeA?.value.status, 'pending');
+  assert.equal(noticeA?.value.status, 'delivered');
+  const noticeB = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_NOTICES_COLLECTION, crashB.output.taskId),
+  );
+  assert.equal(noticeB?.value.status, 'pending');
 
   // Drift both Goal title and display language before restarting.
   await f.storage.goals.update(context.scope, {
@@ -1871,5 +1901,348 @@ test('startup resume prunes stale >7d delivered notices and terminal/unclaimed c
       tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, 'receipt-other-principal'),
     ),
     'other principal creation receipt must not be pruned',
+  );
+});
+
+test('deleteTask while notice delivery is paused after reading pending notice aborts append atomically with zero Main messages', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const goalBgOrigin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'race-goal-run',
+    goalSession: true,
+    trigger: { kind: 'event', sourceId: 'evt-race-1', summary: 'event' },
+  };
+
+  // Sub-case 1: Pending notice already persisted; deliver() reads it inside prepare(tx) and pauses right before append.
+  f.setAppendMode('fail-before-append');
+  const created1 = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'race-1',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: {
+      worker: 'human',
+      title: '投递中途被删的待办A',
+      description: '验证删除与追加的原子互斥',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(created1.isError, false);
+  const taskId1 = created1.output.taskId;
+
+  f.setAppendMode('normal');
+  let markPaused1;
+  const paused1 = new Promise((resolve) => {
+    markPaused1 = resolve;
+  });
+  let release1;
+  const gate1 = new Promise((resolve) => {
+    release1 = resolve;
+  });
+  f.setBeforeAppendAttempt(async (pausedTaskId) => {
+    markPaused1(pausedTaskId);
+    await gate1;
+  });
+
+  // Start delivery and wait until it has ALREADY read the pending notice inside the delivery tx.
+  const deliveryPromise1 = f.humanTaskNotices.deliver(context, taskId1);
+  assert.equal(await paused1, taskId1);
+
+  // Commit task deletion while delivery is paused right before append (taskOwner already resolved,
+  // matching desktop UI or an agent delete that has entered tasks.delete on the planning stream).
+  const deleted1 = await f.tools.invoke(context, {
+    name: 'tasks_delete',
+    callId: 'race-del-1',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    taskOwner: { goalId: f.goal.goalId },
+    input: { taskId: taskId1, expectedRevision: 1 },
+  });
+  assert.equal(deleted1.isError, false);
+
+  // Resume delivery: single-tx revision check must abort append and settle to false.
+  release1();
+  assert.equal(await deliveryPromise1, false);
+
+  assert.equal(await f.storage.tasks.get(context.scope, taskId1), null);
+  assert.equal(
+    await f.conversations.findExternalMessage(
+      context,
+      f.main.conversationId,
+      `task-created:${taskId1}`,
+    ),
+    null,
+  );
+  assert.equal(
+    (await f.conversations.snapshot(context)).messages.filter(
+      (m) => m.conversationId === f.main.conversationId,
+    ).length,
+    0,
+  );
+  assert.equal(
+    (
+      await f.storage.transaction(context, (tx) =>
+        tx.list(HUMAN_TASK_NOTICES_COLLECTION, { limit: 10 }),
+      )
+    ).items.length,
+    0,
+  );
+  assert.equal(
+    (
+      await f.storage.transaction(context, (tx) =>
+        tx.list(HUMAN_TASK_NOTICES_PENDING_COLLECTION, { limit: 10 }),
+      )
+    ).items.length,
+    0,
+  );
+
+  // Sub-case 2: Delete commits while createTask's initial delivery is paused before append.
+  let markPaused2;
+  const paused2 = new Promise((resolve) => {
+    markPaused2 = resolve;
+  });
+  let release2;
+  const gate2 = new Promise((resolve) => {
+    release2 = resolve;
+  });
+  f.setBeforeAppendAttempt(async (pausedTaskId) => {
+    markPaused2(pausedTaskId);
+    await gate2;
+  });
+
+  const createPromise2 = f.humanTaskNotices.createTask(context, {
+    owner: { goalId: f.goal.goalId },
+    worker: 'human',
+    title: '创建后立刻被删的待办B',
+    description: '验证 createTask 路径的删除互斥',
+    dueAt: null,
+    checkAt: null,
+    origin: goalBgOrigin,
+    operationId: 'race-direct-2',
+  });
+  const taskId2 = await paused2;
+  const deleted2 = await f.storage.tasks.delete(
+    context.scope,
+    { taskId: taskId2, expectedRevision: 1 },
+    context.principalId,
+  );
+  assert.equal(deleted2.status, 'deleted');
+  release2();
+
+  const created2 = await createPromise2;
+  assert.equal(created2.status, 'created');
+  assert.equal(created2.mainNotice, 'sync_failed');
+  assert.equal(
+    await f.conversations.findExternalMessage(
+      context,
+      f.main.conversationId,
+      `task-created:${taskId2}`,
+    ),
+    null,
+  );
+  assert.equal(
+    (await f.conversations.snapshot(context)).messages.filter(
+      (m) => m.conversationId === f.main.conversationId,
+    ).length,
+    0,
+  );
+  assert.equal(
+    (
+      await f.storage.transaction(context, (tx) =>
+        tx.list(HUMAN_TASK_NOTICES_COLLECTION, { limit: 10 }),
+      )
+    ).items.length,
+    0,
+  );
+  assert.equal(
+    (
+      await f.storage.transaction(context, (tx) =>
+        tx.list(HUMAN_TASK_NOTICES_PENDING_COLLECTION, { limit: 10 }),
+      )
+    ).items.length,
+    0,
+  );
+
+  // Sub-case 3: Reverse order — delivery commits before deleteTask, then deleteTask cleans up cleanly.
+  f.setBeforeAppendAttempt(undefined);
+  const created3 = await f.humanTaskNotices.createTask(context, {
+    owner: { goalId: f.goal.goalId },
+    worker: 'human',
+    title: '先送达后删除的待办C',
+    description: '反向顺序回归',
+    dueAt: null,
+    checkAt: null,
+    origin: goalBgOrigin,
+    operationId: 'race-direct-3',
+  });
+  assert.equal(created3.status, 'created');
+  assert.equal(created3.mainNotice, 'synced');
+  const taskId3 = created3.task.taskId;
+  assert.ok(
+    await f.conversations.findExternalMessage(
+      context,
+      f.main.conversationId,
+      `task-created:${taskId3}`,
+    ),
+  );
+
+  const deleted3 = await f.tools.invoke(context, {
+    name: 'tasks_delete',
+    callId: 'race-del-3',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: { taskId: taskId3, expectedRevision: 1 },
+  });
+  assert.equal(deleted3.isError, false);
+  assert.equal(
+    await f.storage.transaction(context, (tx) => tx.get(HUMAN_TASK_NOTICES_COLLECTION, taskId3)),
+    null,
+  );
+  assert.equal(await f.humanTaskNotices.deliver(context, taskId3), false);
+  assert.equal(
+    (await f.conversations.snapshot(context)).messages.filter(
+      (m) => m.conversationId === f.main.conversationId,
+    ).length,
+    1,
+  );
+});
+
+test('host createTask orchestration works directly without Agent Tools for Goal background, Main background, and foreground callers', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const goalBgOrigin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'host-goal-bg-run',
+    goalSession: true,
+    trigger: { kind: 'schedule', sourceId: 'sched-1', summary: 'checkin' },
+  };
+  const goalHumanOrigin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'host-goal-human-run',
+    goalSession: true,
+    trigger: { kind: 'human', sourceId: 'msg-1', summary: 'user' },
+  };
+  const mainBgOrigin = {
+    conversationId: f.main.conversationId,
+    runId: 'host-main-bg-run',
+    trigger: { kind: 'event', sourceId: 'evt-main-1', summary: 'event' },
+  };
+
+  // 1. Direct host Goal background human task creation syncs one Main notice without goal-tool-service.
+  const goalBg = await f.humanTaskNotices.createTask(context, {
+    owner: { goalId: f.goal.goalId },
+    worker: 'human',
+    title: '宿主直调建项',
+    description: '请查看 [工单](https://ticket.example.com/42)。',
+    dueAt: { date: '2026-12-28', time: '14:00', timezone: 'Asia/Shanghai' },
+    checkAt: null,
+    origin: goalBgOrigin,
+    operationId: 'host-op-goal-bg',
+  });
+  assert.equal(goalBg.status, 'created');
+  assert.equal(goalBg.mainNotice, 'synced');
+  const mainAfterGoal = (await f.conversations.snapshot(context)).messages.filter(
+    (m) => m.conversationId === f.main.conversationId,
+  );
+  assert.equal(mainAfterGoal.length, 1);
+  assert.equal(mainAfterGoal[0].sourceRef, `task-created:${goalBg.task.taskId}`);
+  assert.equal(
+    mainAfterGoal[0].text,
+    '已记待办「宿主直调建项」（版本发布跟进 · 截止 12-28 14:00 · [去处理](https://ticket.example.com/42)）',
+  );
+
+  // 2. Direct host Main background human task creation persists a host creation receipt verified by OutputService.
+  const mainBg = await f.humanTaskNotices.createTask(context, {
+    owner: { conversationId: f.main.conversationId },
+    worker: 'human',
+    title: '宿主主聊后台待办',
+    description: '需要确认财务审批。',
+    dueAt: null,
+    checkAt: null,
+    origin: mainBgOrigin,
+    operationId: 'host-op-main-bg',
+  });
+  assert.equal(mainBg.status, 'created');
+  assert.equal(mainBg.mainNotice, 'main_background_pending');
+  const receiptRow = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, mainBg.task.taskId),
+  );
+  assert.equal(receiptRow?.value.runId, mainBgOrigin.runId);
+  assert.equal(receiptRow?.value.conversationId, f.main.conversationId);
+
+  const outputs = createUnifiedOutput({
+    storage: f.storage,
+    conversations: {
+      ...f.conversations,
+      async main(ctx) {
+        const main = await f.conversations.main(ctx);
+        return { ...main, runtimeProfileId: 'test', runtimeModel: { id: 'mock-reviewer' } };
+      },
+    },
+    scheduler: () => ({ clock: { schedule() {}, cancel() {} } }),
+    runtimes: {
+      nativeInferenceModels: async () => [],
+      complete: async () => JSON.stringify({ decision: 'suppress', reason: 'policy' }),
+    },
+  });
+  t.after(() => outputs.close());
+  const outputTool = createOutputToolService(outputs);
+  const noticed = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'host-main-bg-out',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: mainBg.task.taskId },
+      content: {
+        type: 'text',
+        text: '已记待办「宿主主聊后台待办」',
+        purpose: 'human_task_created',
+      },
+    },
+  });
+  assert.equal(noticed.isError, false);
+  const settled = await settledOutput(outputs, noticed.output.requestId);
+  assert.equal(settled.status, 'written');
+  assert.equal(settled.reason, 'human_task_created');
+
+  // 3. Goal foreground and userTaskAction creations produce no automatic Main notice or creation receipt.
+  const goalFg = await f.humanTaskNotices.createTask(context, {
+    owner: { goalId: f.goal.goalId },
+    worker: 'human',
+    title: '用户主动触发的Goal待办',
+    description: '前台会话直接回复，不重复转发主聊',
+    dueAt: null,
+    checkAt: null,
+    origin: goalHumanOrigin,
+    operationId: 'host-op-goal-fg',
+  });
+  assert.equal(goalFg.status, 'created');
+  assert.equal(goalFg.mainNotice, undefined);
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_COLLECTION, goalFg.task.taskId),
+    ),
+    null,
+  );
+
+  const manualUi = await f.humanTaskNotices.createTask(context, {
+    owner: { conversationId: f.main.conversationId },
+    worker: 'human',
+    title: '桌面手动创建的待办',
+    description: '不产生自动通知或创建回执',
+    dueAt: null,
+    checkAt: null,
+    origin: mainBgOrigin,
+    userTaskAction: true,
+  });
+  assert.equal(manualUi.status, 'created');
+  assert.equal(manualUi.mainNotice, undefined);
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, manualUi.task.taskId),
+    ),
+    null,
   );
 });

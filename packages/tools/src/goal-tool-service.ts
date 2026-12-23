@@ -10,7 +10,6 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   ApplicationError,
   resolveProgressEmoji,
-  resolveTaskTime,
   type Goal,
   type JsonValue,
   type ProgressKind,
@@ -19,7 +18,6 @@ import {
   type Task,
   type TaskOwner,
 } from '@hi-harness/contracts';
-import type { PendingHumanTaskNoticeInput } from '@hi-harness/storage';
 import type {
   ToolInvocation,
   ToolResult,
@@ -691,46 +689,7 @@ async function run(
       const owner = await taskOwner();
       if (!owner) return fail('task_owner_required');
       const input = data as GoalToolInput<'tasks_create'>;
-      const shouldSyncToMain =
-        input.worker === 'human' &&
-        !invocation.userTaskAction &&
-        invocation.origin?.goalSession === true &&
-        invocation.origin.trigger?.kind !== 'human';
-      const shouldPersistMainCreationReceipt =
-        input.worker === 'human' &&
-        !invocation.userTaskAction &&
-        Boolean(invocation.origin) &&
-        invocation.origin?.goalSession !== true;
-      let pendingNotice: PendingHumanTaskNoticeInput | undefined;
-      let syncFailed = false;
-      if (shouldSyncToMain && options.humanTaskNotice) {
-        let resolvedDueAt: string | null = null;
-        if (input.dueAt) {
-          try {
-            resolvedDueAt = resolveTaskTime(input.dueAt);
-          } catch (error) {
-            if (error instanceof RangeError) {
-              throw new ApplicationError('invalid_request', '时间或时区无效');
-            }
-            throw error;
-          }
-        }
-        try {
-          pendingNotice = await options.humanTaskNotice.prepare(context, {
-            title: input.title,
-            description: input.description,
-            dueAt: resolvedDueAt,
-            owner,
-          });
-        } catch (error) {
-          syncFailed = true;
-          console.warn(
-            'human task notice prepare:',
-            error instanceof Error ? error.name : 'Unknown',
-          );
-        }
-      }
-      const created = await operations.createTask(context, {
+      const createInput = {
         ...withoutUndefined(input),
         owner,
         ...(!invocation.userTaskAction && {
@@ -739,17 +698,14 @@ async function run(
             invocation.callId,
           ]),
         }),
-        ...(pendingNotice ? { pendingNotice } : {}),
-        ...(shouldPersistMainCreationReceipt
-          ? {
-              creationReceipt: {
-                principalId: context.principalId,
-                conversationId: invocation.origin!.conversationId,
-                runId: invocation.origin!.runId,
-              },
-            }
-          : {}),
-      });
+      };
+      const created = options.createTask
+        ? await options.createTask(context, {
+            ...createInput,
+            ...(invocation.origin ? { origin: invocation.origin } : {}),
+            ...(invocation.userTaskAction ? { userTaskAction: true } : {}),
+          })
+        : await operations.createTask(context, createInput);
       if (created.status !== 'created') return fail(created.status);
       const task = created.task;
       const receipt = invocation.origin
@@ -763,39 +719,21 @@ async function run(
             ...(task.blockedBy.length > 0 && { blockedBy: task.blockedBy }),
           }
         : task;
-      let syncedToMain = false;
-      if (shouldSyncToMain && options.humanTaskNotice) {
-        try {
-          syncedToMain = await options.humanTaskNotice.deliver(context, task.taskId);
-          syncFailed = !syncedToMain;
-        } catch (error) {
-          syncFailed = true;
-          console.warn(
-            `human task notice ${task.taskId}:`,
-            error instanceof Error ? error.name : 'Unknown',
-          );
-        }
-      }
-      const isMainBackground =
-        Boolean(invocation.origin) &&
-        invocation.origin?.goalSession !== true &&
-        invocation.origin?.trigger?.kind !== 'human';
+      const mainNotice = 'mainNotice' in created ? created.mainNotice : undefined;
       const createNote =
-        task.worker === 'human' && !invocation.userTaskAction
-          ? syncedToMain
-            ? humanTaskSyncedToMainNote
-            : syncFailed
-              ? humanTaskSyncFailedNote
-              : isMainBackground
-                ? humanTaskMainBackgroundNote(task.taskId)
-                : undefined
-          : undefined;
+        mainNotice === 'synced'
+          ? humanTaskSyncedToMainNote
+          : mainNotice === 'sync_failed'
+            ? humanTaskSyncFailedNote
+            : mainNotice === 'main_background_pending'
+              ? humanTaskMainBackgroundNote(task.taskId)
+              : undefined;
       const summary = await operations.taskSummary(context, task, owner, true);
       return afterChange(
         {
           ...receipt,
           ...summary,
-          ...(syncedToMain ? { syncedToMain: true } : {}),
+          ...(mainNotice === 'synced' ? { syncedToMain: true } : {}),
           ...(createNote ? { note: createNote } : {}),
         },
         created.replayed ? undefined : options.onTaskChanged,

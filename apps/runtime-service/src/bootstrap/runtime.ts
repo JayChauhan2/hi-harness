@@ -598,6 +598,7 @@ export async function assembleRuntime(
   };
   const humanTaskNotices = createHumanTaskNoticeSync({
     storage,
+    operations: goalTasks,
     conversations: () => bundle.conversations,
     locale: () =>
       integration?.deviceEnvironmentFile
@@ -617,7 +618,7 @@ export async function assembleRuntime(
           onGoalCreated,
           ...(integration?.onGoalChanged ? { onGoalChanged: integration.onGoalChanged } : {}),
           ...(integration?.onTaskChanged ? { onTaskChanged: integration.onTaskChanged } : {}),
-          humanTaskNotice: humanTaskNotices,
+          createTask: humanTaskNotices.createTask,
           ...(integration?.memoryEvidence
             ? { issuedEvidence: integration.memoryEvidence.has }
             : {}),
