@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -848,4 +848,111 @@ test('ledger computeActivePreferences does not duplicate scope=all instructions 
       'Include at least one counterexample and applicability boundary.',
     ],
   );
+});
+
+test('ledger cleanup-drafts deletes note/drafts/<issueId> only after terminal issue state while protecting durable files and blocking traversal/symlinks', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-cleanup-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const issueId = '2026-12-23';
+  const draftDir = join(dir, 'note', 'drafts', issueId);
+  await mkdir(join(draftDir, 'feeds'), { recursive: true });
+  await mkdir(join(dir, 'note', 'issues'), { recursive: true });
+  await writeFile(join(draftDir, 'plan.json'), '{"slot":"news"}\n', 'utf8');
+  await writeFile(join(draftDir, 'feeds', 'hn.xml'), '<rss></rss>\n', 'utf8');
+  await writeFile(join(draftDir, 'img-1.jpg'), Buffer.alloc(1024, 7));
+
+  // Durable published files that must NEVER be touched
+  const durableHtml = join(dir, 'note', 'issues', `${issueId}-news.html`);
+  const durableCover = join(dir, 'note', 'issues', `${issueId}-cover.jpg`);
+  await writeFile(durableHtml, '<!doctype html><html></html>\n', 'utf8');
+  await writeFile(durableCover, Buffer.alloc(512, 9));
+
+  // 1) Refuses when no issue event exists yet
+  const noIssue = runLedger(['cleanup-drafts', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(noIssue.status, 1);
+  assert.equal(noIssue.json.code, 'ERR_ISSUE_NOT_FINALIZED');
+  await access(join(draftDir, 'plan.json'));
+
+  // 2) Refuses while issue is only in "ready" state
+  assert.equal(
+    runLedger([
+      'append',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        id: `iss:${issueId}:ready`,
+        at: '2026-12-23T08:10:00Z',
+        type: 'issue',
+        issueId,
+        state: 'ready',
+        articleIds: [`${issueId}-news`],
+        omitted: [],
+      }),
+    ]).status,
+    0,
+  );
+  const stillReady = runLedger(['cleanup-drafts', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(stillReady.status, 1);
+  assert.equal(stillReady.json.code, 'ERR_ISSUE_NOT_FINALIZED');
+  await access(join(draftDir, 'plan.json'));
+
+  // 3) Succeeds once terminal "sent" state is appended, reporting bytesFreed > 0 and preserving durable files
+  assert.equal(
+    runLedger([
+      'append',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        id: `iss:${issueId}:sent`,
+        at: '2026-12-23T08:15:00Z',
+        type: 'issue',
+        issueId,
+        state: 'sent',
+        articleIds: [`${issueId}-news`],
+        omitted: [],
+        receipt: 'prog-1',
+      }),
+    ]).status,
+    0,
+  );
+  const cleaned = runLedger(['cleanup-drafts', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(cleaned.status, 0, JSON.stringify(cleaned.json));
+  assert.equal(cleaned.json.ok, true);
+  assert.equal(cleaned.json.issueId, issueId);
+  assert.equal(cleaned.json.removed, true);
+  assert.ok(cleaned.json.bytesFreed >= 1024);
+  await assert.rejects(access(draftDir));
+  await access(durableHtml);
+  await access(durableCover);
+  await access(join(dir, 'note', 'editions.jsonl'));
+  await access(join(dir, 'note', 'preferences.md'));
+  await access(join(dir, 'note', 'sources.md'));
+
+  // 4) Idempotent when already absent
+  const second = runLedger(['cleanup-drafts', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(second.status, 0);
+  assert.deepEqual(second.json, { ok: true, issueId, removed: false, bytesFreed: 0 });
+
+  // 5) Rejects traversal / unsafe issueIds
+  for (const badId of ['../issues', 'a/b', '..\\issues', '.hidden', '2026/12/23']) {
+    const res = runLedger(['cleanup-drafts', '--dir', dir, '--issue-id', badId]);
+    assert.equal(res.status, 1, `Expected rejection for ${badId}`);
+    assert.equal(res.json.code, 'INVALID_ARGS');
+  }
+
+  // 6) Rejects symlinked note/drafts/<issueId> without touching target
+  const externalDir = await mkdtemp(join(tmpdir(), 'hz-cleanup-ext-'));
+  t.after(() => rm(externalDir, { recursive: true, force: true }));
+  await writeFile(join(externalDir, 'keep.txt'), 'do-not-delete', 'utf8');
+  await symlink(externalDir, draftDir);
+  const symRes = runLedger(['cleanup-drafts', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(symRes.status, 1);
+  assert.equal(symRes.json.code, 'ERR_INVALID_PATH');
+  assert.equal(await readFile(join(externalDir, 'keep.txt'), 'utf8'), 'do-not-delete');
 });

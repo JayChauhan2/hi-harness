@@ -1420,14 +1420,48 @@ async function atomicWriteBytes(outPath, buf) {
   }
 }
 
+const HELP_TEXT = `render-html.mjs — Compile semantic .src.html + meta.json into offline zero-external-link static HTML (<= 800 KiB)
+
+Usage:
+  node render-html.mjs --src <draft.src.html> --meta <meta.json> --out <out.html> [options]
+
+Flags:
+  --src <path>            Required. Semantic source HTML file (.src.html).
+  --meta <path>           Required. Metadata & citations JSON file (meta.json).
+  --out <path>            Required. Output static HTML path (written atomically on success only).
+  --note-dir <dir>        Note directory for user CSS templates (default: ./note).
+  --workspace-dir <dir>   Authorized root for local <img data-local-src> (default: parent of --note-dir).
+  --user-css <rel-path>   Optional. Relative templates/<name>.css (:root { --hz-* } allowlist only).
+  --help, -h              Print this help and exit 0.
+
+Allowed .src.html Skeleton:
+  <article data-register="brief|method|editorial|field-notes">
+    <h1>Title</h1> <p>Lead...</p>
+    <!-- optional single hero figure --> <figure><img data-local-src="note/drafts/.../hero.jpg" alt="..." /><figcaption>...</figcaption></figure>
+    <section><h2>Heading</h2><p>Body<cite data-ref="1.1"></cite></p></section>
+  </article>
+  Allowed tags: h2,h3,p,strong,em,code,ul,ol,li,blockquote,figure,figcaption,table,thead,tbody,tr,th,td,cite,img,svg(static). No <script>, <a>, comments, or external src/href.
+
+Minimal meta.json:
+  {"lang":"zh-CN","issueId":"2026-12-23","slot":"news","title":"...","publishedDate":"2026-12-23","readingMinutes":4,"items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"title":"...","url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
+
+Output JSON (stdout):
+  {"ok":true,"out":"/abs/out.html","bytes":12345,"register":"brief","lang":"zh-CN","citationCount":1,"evidenceRefs":["https://..."]}
+`;
+
 async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
   try {
-    const flags = parseArgs(process.argv.slice(2));
+    const flags = parseArgs(argv);
     if (!flags.src || !flags.meta || !flags.out) {
       throw new RenderError(
         'ERR_INVALID_ARGS',
         'cli',
-        'Required flags: --src <path.src.html> --meta <meta.json> --out <out.html>',
+        'Required flags: --src <path.src.html> --meta <meta.json> --out <out.html> (run --help for usage)',
       );
     }
 

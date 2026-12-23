@@ -851,13 +851,41 @@ function parseIntFlag(raw, fallback, name) {
   return Number.parseInt(raw, 10);
 }
 
+const HELP_TEXT = `fetch-image.mjs — Safely fetch, validate, and compress public original-article images (T2-lock & anti-SSRF)
+
+Usage:
+  node fetch-image.mjs --url <https://...> --out <rel-path> --issue-id <issueId> [options]
+
+Flags:
+  --url <https://...>     Required. Public HTTPS image URL (no credentials, tokens, or signed query params).
+  --out <rel-path>        Required. Relative output path inside --dir (.jpg|.jpeg|.png|.webp|.gif; no .. or symlinks).
+  --issue-id <issueId>    Required. Issue ID checked against note/editions.jsonl internalStart T2 lock.
+  --dir <goalDir>         Goal workspace directory (default: cwd).
+  --max-width <320..1920> Max output width in px (default: 960; cover example: 1280).
+  --max-bytes <bytes>     Max output bytes (default: 110000; cover example: 250000).
+  --min-width <px>        Minimum width filter to reject icons/avatars (default: 320).
+  --min-height <px>       Minimum height filter (default: 180).
+  --help, -h              Print this help and exit 0.
+
+Output JSON (stdout):
+  {"ok":true,"out":"/abs/path","relPath":"note/drafts/.../img.jpg","bytes":54321,"width":960,"height":540,"mime":"image/jpeg","aspectRatio":1.7778,"resized":true}
+
+Guardrails:
+  - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), private/SSRF IPs, redirects > 3, > 8 MiB, non-raster HTML/SVG, or tiny images.
+`;
+
 async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
   try {
-    const flags = parseCliArgs(process.argv.slice(2));
+    const flags = parseCliArgs(argv);
     if (!flags.url || !flags.out || !flags['issue-id']) {
       throw new FetchImageError(
         'ERR_INVALID_ARGS',
-        'Required flags: --url <https://...> --out <rel-path> --issue-id <issueId>',
+        'Required flags: --url <https://...> --out <rel-path> --issue-id <issueId> (run --help for usage)',
       );
     }
     const result = await fetchImage({

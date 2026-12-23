@@ -49,6 +49,11 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /goals_list_progress/);
   assert.match(doc.content, /goals_notify/);
   assert.match(doc.content, /goals_advance/);
+  assert.match(doc.content, /脚本黑盒铁律/);
+  assert.match(doc.content, /严禁 `read_file` 读取 `scripts\/\*\.mjs` 源码/);
+  assert.match(doc.content, /--help/);
+  assert.match(doc.content, /fetch-feed\.mjs/);
+  assert.match(doc.content, /cleanup-drafts/);
   assert.match(doc.content, /playbooks\/deep-insight\.md/);
   assert.match(doc.content, /playbooks\/qa-review\.md/);
   assert.match(doc.content, /playbooks\/editorial-layout\.md/);
@@ -135,6 +140,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /中文读者（`zh-\*`）/);
   assert.match(sourcesMd, /英文读者（`en-\*`）/);
   assert.match(sourcesMd, /获取方式优先级/);
+  assert.match(sourcesMd, /fetch-feed\.mjs/);
+  assert.match(sourcesMd, /--save-raw/);
+  assert.match(sourcesMd, /ERR_NOT_A_FEED/);
   assert.match(sourcesMd, /RSS \/ Atom XML/);
   assert.match(sourcesMd, /ego-browser/);
   assert.match(sourcesMd, /ego-lite/);
@@ -258,6 +266,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     'assets/styles/editorial.css',
     'assets/styles/field-notes.css',
     'scripts/ledger.mjs',
+    'scripts/fetch-feed.mjs',
     'scripts/fetch-image.mjs',
     'scripts/render-html.mjs',
   ];
@@ -284,6 +293,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   // Scripts must use Node.js built-ins only (zero external npm dependencies).
   for (const script of [
     'scripts/ledger.mjs',
+    'scripts/fetch-feed.mjs',
     'scripts/fetch-image.mjs',
     'scripts/render-html.mjs',
   ]) {

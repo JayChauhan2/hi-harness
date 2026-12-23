@@ -17,8 +17,11 @@
 
 ### 获取方式优先级（RSS/Atom 优先，浏览器辅助兜底，禁写临时爬虫）
 
-1. **第一优先（最稳、免爬虫、省上下文）**：优先直接读取官方或高稳 **RSS / Atom XML** 或公开只读 JSON 接口（不撞反爬、无需解析整页 HTML）。
-2. **第二顺位（浏览器辅助直读，禁止手写脆弱爬虫）**：遇到 JS 动态渲染页面、热榜聚合页（如 `aihot.news/en`、`rebang.today`、`latepost.com`）或普通抓取返回 `403` 时，若当前运行环境可用**浏览器操作工具（如 `ego-browser` / `ego-lite`、`browser-use` 或内置浏览器工具）**，优先直接用浏览器打开读取页面内容与配图线索；**严禁为了绕过页面渲染而临时手写复杂 HTML 爬虫脚本**。
+1. **第一优先（最稳、免爬虫、省上下文）**：对所有官方/高稳 **RSS / Atom XML** 与公开只读 JSON 接口（如 V2EX），优先调用 `fetch-feed.mjs`（自动校验 T2 锁与防 SSRF，保存原始 XML/JSON 到本地草稿目录供按需深看，同时仅输出约 2 KB 精简元数据 JSON）：
+   ```sh
+   node "<skill-root>/scripts/fetch-feed.mjs" --url "<rss-url>" --dir . --issue-id "<issueId>" --save-raw "note/drafts/<issueId>/feeds/<slug>.xml"
+   ```
+2. **第二顺位（浏览器辅助直读，禁止手写脆弱爬虫）**：遇到 JS 动态渲染页面、热榜聚合页（如 `aihot.news/en`、`rebang.today`、`latepost.com`）或 `fetch-feed.mjs` 返回 `ERR_NOT_A_FEED` / `403` 时，若当前运行环境可用**浏览器操作工具（如 `ego-browser` / `ego-lite`、`browser-use` 或内置浏览器工具）**，优先直接用浏览器打开读取页面内容与配图线索；**严禁为了绕过页面渲染而临时手写复杂 HTML 爬虫脚本**。
 3. **优雅降级**：若无浏览器工具或页面仍不可读，直接记录 `coverage(result: "unreadable")` 并立即切换同组备选官方 RSS 入口，绝不死磕阻塞。
 
 > **按预算抽样，严禁全池通扫**：以下六大领域目录是**基线源池，而非每期全部扫一遍的清单**。单期运行仍严格遵守**默认 4 个、最多 6 个列表**的发现预算：围绕读者主关注域选 2–4 个核心源 + 轮换 1–2 个跨界源，始终优先读取官方 RSS / Atom。

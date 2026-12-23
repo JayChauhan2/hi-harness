@@ -1,0 +1,368 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  fetchFeed,
+  isPrivateIp,
+  parseFeedContent,
+  validateFeedUrl,
+} from '../builtin/hh-horizon/scripts/fetch-feed.mjs';
+
+const scriptsDir = fileURLToPath(new URL('../builtin/hh-horizon/scripts/', import.meta.url));
+const fetchFeedScript = join(scriptsDir, 'fetch-feed.mjs');
+const ledgerScript = join(scriptsDir, 'ledger.mjs');
+const fetchImageScript = join(scriptsDir, 'fetch-image.mjs');
+const renderHtmlScript = join(scriptsDir, 'render-html.mjs');
+
+const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
+
+function makeResponse(body, status = 200, headers = {}) {
+  return new Response(body, { status, headers });
+}
+
+test('all 4 hh-horizon scripts support --help / -h cleanly with exit code 0 and concise schemas', () => {
+  const checks = [
+    [
+      ledgerScript,
+      ['--help'],
+      [
+        'init',
+        'context',
+        'lookup',
+        'append',
+        'set-preferences',
+        'set-sources',
+        'check-external-allowed',
+        'cleanup-drafts',
+        '"type":"coverage"',
+        '"type":"article"',
+        '"type":"issue"',
+        '"type":"internalStart"',
+        '"type":"question"',
+        '"type":"answered"',
+      ],
+    ],
+    [ledgerScript, ['help'], ['cleanup-drafts', '"type":"article"']],
+    [ledgerScript, ['-h'], ['--issue-id', '--topic']],
+    [
+      fetchFeedScript,
+      ['--help'],
+      ['--url', '--issue-id', '--save-raw', '--limit', '--since-hours', 'ERR_NOT_A_FEED'],
+    ],
+    [fetchFeedScript, ['-h'], ['--save-raw']],
+    [
+      fetchImageScript,
+      ['--help'],
+      ['--url', '--out', '--issue-id', '--max-width', '--max-bytes', '--min-width'],
+    ],
+    [fetchImageScript, ['-h'], ['--max-bytes']],
+    [
+      renderHtmlScript,
+      ['--help'],
+      ['--src', '--meta', '--out', '--note-dir', '--user-css', 'data-register', '"evidenceRefs"'],
+    ],
+    [renderHtmlScript, ['-h'], ['--workspace-dir']],
+  ];
+
+  for (const [script, args, needles] of checks) {
+    const out = execFileSync(process.execPath, [script, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    const lineCount = out.trimEnd().split('\n').length;
+    assert.ok(
+      lineCount >= 12 && lineCount <= 45,
+      `${script} ${args.join(' ')} help should be concise (12..45 lines), got ${lineCount}`,
+    );
+    for (const needle of needles) {
+      assert.ok(out.includes(needle), `${script} --help missing "${needle}"`);
+    }
+  }
+});
+
+test('validateFeedUrl and isPrivateIp block non-HTTPS, credentials, signed params, and SSRF IPs', () => {
+  for (const ip of [
+    '127.0.0.1',
+    '10.0.0.2',
+    '172.16.0.1',
+    '192.168.1.1',
+    '169.254.169.254',
+    '::1',
+    'fc00::1',
+    'fe80::1',
+    '::ffff:127.0.0.1',
+  ]) {
+    assert.equal(isPrivateIp(ip), true, `Expected private IP ${ip}`);
+  }
+  assert.equal(isPrivateIp('93.184.216.34'), false);
+
+  for (const badUrl of [
+    'http://hnrss.org/frontpage',
+    'file:///etc/passwd',
+    'https://user:pass@example.com/feed.xml',
+    'https://example.com/feed.xml?token=abc',
+    'https://example.com/feed.xml?X-Amz-Signature=deadbeef',
+    'https://example.com/feed.xml?custom_secret=1',
+    'https://localhost/feed.xml',
+    'https://127.0.0.1/feed.xml',
+  ]) {
+    assert.throws(() => validateFeedUrl(badUrl), `Expected rejection for ${badUrl}`);
+  }
+
+  const ok = validateFeedUrl('https://hnrss.org/frontpage?count=20');
+  assert.equal(ok.hostname, 'hnrss.org');
+});
+
+test('parseFeedContent normalizes RSS 2.0, Atom 1.0, JSON Feed 1.1, and V2EX JSON, and rejects HTML pages', () => {
+  // 1) RSS 2.0 with CDATA, entities, RFC-822 date, enclosure & img imageHint, and long summary
+  const longText = 'Alpha beta gamma delta epsilon '.repeat(12);
+  const rssXml = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">
+  <channel>
+    <title>Example &amp; Friends</title>
+    <item>
+      <title><![CDATA[AT&T & "AI" Release]]></title>
+      <link>https://example.org/post-1</link>
+      <pubDate>Tue, 23 Dec 2026 06:30:00 GMT</pubDate>
+      <enclosure url="https://cdn.example.org/hero-1.jpg" type="image/jpeg" length="12345" />
+      <description><![CDATA[<p>${longText}</p>]]></description>
+    </item>
+    <item>
+      <title>Escaped &amp;lt;tag&amp;gt; &amp; Story 2</title>
+      <link>https://example.org/post-2</link>
+      <pubDate>Mon, 22 Dec 2026 10:00:00 +0800</pubDate>
+      <description>&lt;p&gt;Intro &lt;img src=&quot;https://cdn.example.org/fig-2.png&quot; /&gt; text.&lt;/p&gt;</description>
+    </item>
+  </channel>
+</rss>`;
+
+  const rss = parseFeedContent(rssXml, 'https://example.org/rss.xml');
+  assert.equal(rss.format, 'rss2');
+  assert.equal(rss.feedTitle, 'Example & Friends');
+  assert.equal(rss.items.length, 2);
+  assert.equal(rss.items[0].title, 'AT&T & "AI" Release');
+  assert.equal(rss.items[0].link, 'https://example.org/post-1');
+  assert.equal(rss.items[0].publishedAt, '2026-12-23T06:30:00.000Z');
+  assert.equal(rss.items[0].imageHint, 'https://cdn.example.org/hero-1.jpg');
+  assert.ok(rss.items[0].summary.length <= 200);
+  assert.ok(rss.items[0].summary.endsWith('…'));
+  assert.equal(rss.items[1].publishedAt, '2026-12-22T02:00:00.000Z');
+  assert.equal(rss.items[1].imageHint, 'https://cdn.example.org/fig-2.png');
+  assert.equal(rss.items[1].summary, 'Intro text.');
+
+  // 2) Atom 1.0 with <link rel="alternate" href> and <media:thumbnail>
+  const atomXml = `<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xmlns:media="http://search.yahoo.com/mrss/">
+  <title>Engineering Notes</title>
+  <entry>
+    <title>Zero-Copy Queues</title>
+    <link rel="self" href="https://eng.example.org/atom/1" />
+    <link rel="alternate" href="/posts/zero-copy" />
+    <published>2026-12-23T04:00:00Z</published>
+    <media:thumbnail url="https://cdn.example.org/queue.webp" />
+    <summary type="html">&lt;p&gt;Cut tail latency by &lt;strong&gt;42%&lt;/strong&gt;.&lt;/p&gt;</summary>
+  </entry>
+</feed>`;
+  const atom = parseFeedContent(atomXml, 'https://eng.example.org/atom.xml');
+  assert.equal(atom.format, 'atom');
+  assert.equal(atom.feedTitle, 'Engineering Notes');
+  assert.equal(atom.items[0].link, 'https://eng.example.org/posts/zero-copy');
+  assert.equal(atom.items[0].publishedAt, '2026-12-23T04:00:00.000Z');
+  assert.equal(atom.items[0].summary, 'Cut tail latency by 42%.');
+  assert.equal(atom.items[0].imageHint, 'https://cdn.example.org/queue.webp');
+
+  // 3) V2EX hot JSON array with Unix created timestamp
+  const v2exJson = JSON.stringify([
+    {
+      title: 'SQLite WAL tuning in production',
+      url: 'https://www.v2ex.com/t/123456',
+      created: 1797984000, // 2026-12-23T00:00:00.000Z
+      content: 'Sharing real benchmark numbers from our 12-node setup.',
+    },
+  ]);
+  const v2ex = parseFeedContent(v2exJson, 'https://www.v2ex.com/api/topics/hot.json');
+  assert.equal(v2ex.format, 'json');
+  assert.equal(v2ex.feedTitle, 'www.v2ex.com');
+  assert.equal(v2ex.items[0].publishedAt, '2026-12-23T00:00:00.000Z');
+  assert.equal(v2ex.items[0].link, 'https://www.v2ex.com/t/123456');
+
+  // 4) JSON Feed 1.1
+  const jf = parseFeedContent(
+    JSON.stringify({
+      version: 'https://jsonfeed.org/version/1.1',
+      title: 'JSON Feed Demo',
+      items: [
+        {
+          title: 'Item A',
+          url: 'https://jf.example.org/a',
+          date_published: '2026-12-23T01:00:00Z',
+          summary: 'Clean summary',
+          image: 'https://cdn.example.org/a.png',
+        },
+      ],
+    }),
+    'https://jf.example.org/feed.json',
+  );
+  assert.equal(jf.format, 'json');
+  assert.equal(jf.feedTitle, 'JSON Feed Demo');
+  assert.equal(jf.items[0].imageHint, 'https://cdn.example.org/a.png');
+
+  // 5) Non-feed HTML pages immediately rejected with ERR_NOT_A_FEED
+  for (const html of [
+    '<!DOCTYPE html><html><head><title>Portal</title></head><body>Hi</body></html>',
+    '<html><body>Not RSS</body></html>',
+    '{"hello":"world"}',
+  ]) {
+    assert.throws(
+      () => parseFeedContent(html, 'https://portal.example.org/'),
+      (err) => err?.code === 'ERR_NOT_A_FEED' && /browser tools/i.test(err.reason),
+    );
+  }
+});
+
+test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --limit, and --since-hours', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-feed-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
+
+  const sampleRss = `<?xml version="1.0"?>
+<rss version="2.0"><channel><title>Fresh Feed</title>
+  <item><title>Recent</title><link>https://example.org/1</link><pubDate>Wed, 23 Dec 2026 07:00:00 GMT</pubDate><description>Within 24h</description></item>
+  <item><title>Old</title><link>https://example.org/2</link><pubDate>Mon, 20 Dec 2026 07:00:00 GMT</pubDate><description>Too old</description></item>
+  <item><title>Undated</title><link>https://example.org/3</link><description>No pubDate</description></item>
+</channel></rss>`;
+
+  // 1) --save-raw atomic write + --since-hours + --limit
+  const res = await fetchFeed({
+    url: 'https://feeds.example.org/rss.xml',
+    dir,
+    issueId: '2026-12-23',
+    saveRaw: 'note/drafts/2026-12-23/feeds/sample.xml',
+    limit: 5,
+    sinceHours: 24,
+    now: '2026-12-23T08:00:00Z',
+    lookup: publicLookup,
+    fetchImpl: async () => makeResponse(sampleRss, 200, { 'content-type': 'application/rss+xml' }),
+  });
+  assert.equal(res.ok, true);
+  assert.equal(res.format, 'rss2');
+  assert.equal(res.rawPath, 'note/drafts/2026-12-23/feeds/sample.xml');
+  assert.equal(res.totalParsed, 3);
+  assert.equal(res.count, 2);
+  assert.deepEqual(
+    res.items.map((i) => [i.title, i.publishedAt]),
+    [
+      ['Recent', '2026-12-23T07:00:00.000Z'],
+      ['Undated', null],
+    ],
+  );
+  const savedRaw = await readFile(join(dir, 'note/drafts/2026-12-23/feeds/sample.xml'), 'utf8');
+  assert.equal(savedRaw, sampleRss);
+
+  // 2) --save-raw path traversal & symlink blocked
+  const outside = await mkdtemp(join(tmpdir(), 'hz-feed-out-'));
+  t.after(() => rm(outside, { recursive: true, force: true }));
+  await symlink(outside, join(dir, 'note', 'drafts', 'sym-feeds'));
+  for (const badSave of ['../escape.xml', 'note/drafts/sym-feeds/a.xml', '/tmp/abs.xml']) {
+    await assert.rejects(
+      fetchFeed({
+        url: 'https://feeds.example.org/rss.xml',
+        dir,
+        issueId: '2026-12-23',
+        saveRaw: badSave,
+        lookup: publicLookup,
+        fetchImpl: async () => makeResponse(sampleRss),
+      }),
+      { code: 'ERR_INVALID_OUTPUT_PATH' },
+    );
+  }
+
+  // 3) SSRF private DNS & redirect-to-private-IP blocked
+  await assert.rejects(
+    fetchFeed({
+      url: 'https://evil.example.org/rss.xml',
+      dir,
+      issueId: '2026-12-23',
+      lookup: async () => [{ address: '127.0.0.1', family: 4 }],
+      fetchImpl: async () => {
+        throw new Error('must not fetch');
+      },
+    }),
+    { code: 'ERR_SSRF_BLOCKED' },
+  );
+  await assert.rejects(
+    fetchFeed({
+      url: 'https://public.example.org/rss.xml',
+      dir,
+      issueId: '2026-12-23',
+      lookup: async (host) =>
+        host === 'public.example.org'
+          ? [{ address: '93.184.216.34', family: 4 }]
+          : [{ address: '10.0.0.9', family: 4 }],
+      fetchImpl: async (reqUrl) => {
+        if (reqUrl.includes('public.example.org')) {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://internal.example.org/rss.xml' },
+          });
+        }
+        throw new Error('must not fetch private hop');
+      },
+    }),
+    { code: 'ERR_SSRF_BLOCKED' },
+  );
+
+  // 4) T2 internalStart lock blocks BEFORE DNS or HTTP call (both JS API and CLI)
+  await writeFile(
+    join(dir, 'note', 'editions.jsonl'),
+    `${JSON.stringify({
+      v: 1,
+      id: 'internalStart:2026-12-23',
+      at: '2026-12-23T08:05:00Z',
+      type: 'internalStart',
+      issueId: '2026-12-23',
+    })}\n`,
+    'utf8',
+  );
+  let dnsCalled = false;
+  await assert.rejects(
+    fetchFeed({
+      url: 'https://feeds.example.org/rss.xml',
+      dir,
+      issueId: '2026-12-23',
+      lookup: async () => {
+        dnsCalled = true;
+        return publicLookup();
+      },
+      fetchImpl: async () => makeResponse(sampleRss),
+    }),
+    { code: 'ERR_EXTERNAL_LOCKED_AFTER_T2' },
+  );
+  assert.equal(dnsCalled, false);
+
+  let cliErr;
+  try {
+    execFileSync(
+      process.execPath,
+      [
+        fetchFeedScript,
+        '--url',
+        'https://feeds.example.org/rss.xml',
+        '--dir',
+        dir,
+        '--issue-id',
+        '2026-12-23',
+      ],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] },
+    );
+  } catch (err) {
+    cliErr = err;
+  }
+  assert.ok(cliErr);
+  assert.equal(cliErr.status, 1);
+  assert.equal(JSON.parse(cliErr.stdout).code, 'ERR_EXTERNAL_LOCKED_AFTER_T2');
+});

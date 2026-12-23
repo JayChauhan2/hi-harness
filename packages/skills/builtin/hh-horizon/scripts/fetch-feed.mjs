@@ -1,0 +1,998 @@
+#!/usr/bin/env node
+import { randomBytes } from 'node:crypto';
+import { lookup as dnsLookup } from 'node:dns/promises';
+import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import path from 'node:path';
+import process from 'node:process';
+import { pathToFileURL } from 'node:url';
+
+const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024; // 5 MiB
+const DEFAULT_TIMEOUT_MS = 12_000;
+const MAX_REDIRECT_HOPS = 3;
+const DEFAULT_LIMIT = 10;
+const MAX_LIMIT = 30;
+const MAX_SUMMARY_CHARS = 200;
+
+const SENSITIVE_QUERY_KEYS = new Set([
+  'token',
+  'access_token',
+  'id_token',
+  'refresh_token',
+  'auth',
+  'auth_token',
+  'sig',
+  'signature',
+  'x-amz-signature',
+  'x-amz-credential',
+  'x-amz-security-token',
+  'x-goog-signature',
+  'x-oss-signature',
+  'x-signature',
+  'apikey',
+  'api_key',
+  'secret',
+  'password',
+  'passwd',
+  'session',
+  'session_id',
+  'jwt',
+  'bearer',
+  'xsec_token',
+]);
+
+const HELP_TEXT = `fetch-feed.mjs — Fetch & normalize standard RSS 2.0 / Atom 1.0 / JSON feeds (zero-dep, T2-lock & anti-SSRF)
+
+Usage:
+  node fetch-feed.mjs --url <https://...> --issue-id <issueId> [options]
+
+Flags:
+  --url <https://...>     Required. Public HTTPS RSS 2.0, Atom 1.0, or JSON feed URL (no credentials/tokens).
+  --issue-id <issueId>    Required. Issue ID checked against note/editions.jsonl internalStart T2 lock.
+  --dir <goalDir>         Goal workspace directory (default: cwd).
+  --save-raw <rel-path>   Optional. Atomically save raw XML/JSON inside --dir (e.g. note/drafts/<id>/feeds/hn.xml).
+  --limit <1..30>         Max items returned (default: 10).
+  --since-hours <num>     Optional. Keep items published within last N hours (unknown dates kept as publishedAt: null).
+  --now <ISO>             Optional. Reference timestamp for --since-hours (default: current time).
+  --help, -h              Print this help and exit 0.
+
+Output JSON (stdout):
+  {"ok":true,"format":"rss2|atom|json","feedTitle":"...","sourceUrl":"...","rawPath":"...|null","totalParsed":20,"count":10,"items":[{"title":"...","link":"https://...","publishedAt":"2026-12-23T07:00:00.000Z|null","summary":"<=200 chars","imageHint":"https://...|null"}]}
+
+Guardrails:
+  - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), private/SSRF IPs, redirects > 3, > 5 MiB, or 12s timeout.
+  - Non-feed HTML pages fail with ERR_NOT_A_FEED (use browser tools like ego-browser/browser-use instead of writing scrapers).
+`;
+
+export class FetchFeedError extends Error {
+  constructor(code, reason) {
+    super(reason);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+function isPrivateIpv4(ip) {
+  const parts = ip.split('.');
+  if (parts.length !== 4) return true;
+  const nums = parts.map((p) => Number(p));
+  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
+  const [a, b] = nums;
+  if (a === 0) return true;
+  if (a === 10) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  if (a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 192 && b === 0 && nums[2] === 0) return true;
+  if (a === 192 && b === 0 && nums[2] === 2) return true;
+  if (a === 198 && (b === 18 || b === 19)) return true;
+  if (a >= 224) return true;
+  return false;
+}
+
+function parseIpv6Groups(rawIp) {
+  const ip = rawIp.split('%')[0].toLowerCase();
+  let normalized = ip;
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
+    const v4 = ip.slice(lastColon + 1);
+    if (!net.isIPv4(v4)) return null;
+    const octets = v4.split('.').map(Number);
+    const hi = ((octets[0] << 8) | octets[1]).toString(16);
+    const lo = ((octets[2] << 8) | octets[3]).toString(16);
+    normalized = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
+  }
+  const halves = normalized.split('::');
+  if (halves.length > 2) return null;
+  const left = halves[0] ? halves[0].split(':') : [];
+  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
+  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
+  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
+  const full = [...left, ...Array(missing).fill('0'), ...right];
+  if (full.length !== 8) return null;
+  const groups = full.map((part) =>
+    /^[0-9a-f]{1,4}$/.test(part) ? Number.parseInt(part, 16) : -1,
+  );
+  if (groups.some((g) => g < 0 || g > 0xffff)) return null;
+  return groups;
+}
+
+export function isPrivateIp(ip) {
+  if (typeof ip !== 'string' || !ip.trim()) return true;
+  const trimmed = ip.trim().replace(/^\[|\]$/g, '');
+  if (net.isIPv4(trimmed)) return isPrivateIpv4(trimmed);
+  if (net.isIPv6(trimmed)) {
+    const g = parseIpv6Groups(trimmed);
+    if (!g) return true;
+    const allZeroPrefix6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
+    if (allZeroPrefix6 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
+    if (allZeroPrefix6 && g[5] === 0xffff) return true;
+    if (allZeroPrefix6 && g[5] === 0) return true;
+    if ((g[0] & 0xfe00) === 0xfc00) return true;
+    if ((g[0] & 0xffc0) === 0xfe80) return true;
+    if ((g[0] & 0xffc0) === 0xfec0) return true;
+    if ((g[0] & 0xff00) === 0xff00) return true;
+    if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+    return false;
+  }
+  return true;
+}
+
+export function validateFeedUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    throw new FetchFeedError('ERR_UNSAFE_URL', 'Feed URL must be a non-empty string.');
+  }
+  let url;
+  try {
+    url = new URL(rawUrl.trim());
+  } catch {
+    throw new FetchFeedError('ERR_UNSAFE_URL', `Malformed URL "${rawUrl}".`);
+  }
+  if (url.protocol !== 'https:') {
+    throw new FetchFeedError(
+      'ERR_UNSAFE_URL',
+      `Only https:// URLs are allowed; got "${url.protocol}".`,
+    );
+  }
+  if (url.username || url.password) {
+    throw new FetchFeedError('ERR_UNSAFE_URL', 'URLs with embedded credentials are forbidden.');
+  }
+  const host = url.hostname.toLowerCase();
+  if (!host) {
+    throw new FetchFeedError('ERR_UNSAFE_URL', 'URL must include a hostname.');
+  }
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host.endsWith('.internal')
+  ) {
+    throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${host}".`);
+  }
+  const bareHost = host.replace(/^\[|\]$/g, '');
+  if (net.isIP(bareHost) && isPrivateIp(bareHost)) {
+    throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked private IP literal "${bareHost}".`);
+  }
+  for (const rawKey of url.searchParams.keys()) {
+    const lower = rawKey.toLowerCase();
+    if (
+      SENSITIVE_QUERY_KEYS.has(lower) ||
+      lower.endsWith('_token') ||
+      lower.endsWith('_sig') ||
+      lower.endsWith('_signature') ||
+      lower.endsWith('_secret')
+    ) {
+      throw new FetchFeedError(
+        'ERR_UNSAFE_URL',
+        `Feed URL contains forbidden credential/signature query parameter "${rawKey}".`,
+      );
+    }
+  }
+  return url;
+}
+
+async function assertExternalAllowedForIssue(goalDir, issueId) {
+  const editionsPath = path.join(goalDir, 'note', 'editions.jsonl');
+  let raw;
+  try {
+    raw = await readFile(editionsPath, 'utf8');
+  } catch (err) {
+    if (err?.code === 'ENOENT') return;
+    throw err;
+  }
+  const lines = raw.split(/\r?\n/);
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    let ev;
+    try {
+      ev = JSON.parse(line);
+    } catch {
+      throw new FetchFeedError(
+        'CORRUPT_LEDGER',
+        `Malformed JSON at note/editions.jsonl line ${i + 1}.`,
+      );
+    }
+    if (ev?.type === 'internalStart' && ev?.issueId === issueId) {
+      throw new FetchFeedError(
+        'ERR_EXTERNAL_LOCKED_AFTER_T2',
+        `External feed fetch is blocked for issue "${issueId}" after internalStart.`,
+      );
+    }
+  }
+}
+
+async function validateSaveRawPath(goalDir, rawRel) {
+  if (
+    typeof rawRel !== 'string' ||
+    !rawRel.trim() ||
+    rawRel.trim() !== rawRel ||
+    path.isAbsolute(rawRel) ||
+    /[\\\u0000-\u001f\u007f]/.test(rawRel)
+  ) {
+    throw new FetchFeedError(
+      'ERR_INVALID_OUTPUT_PATH',
+      `--save-raw path "${rawRel}" must be a clean relative path inside --dir.`,
+    );
+  }
+  const segments = rawRel.split('/');
+  if (segments.some((s) => !s || s === '.' || s === '..')) {
+    throw new FetchFeedError(
+      'ERR_INVALID_OUTPUT_PATH',
+      `--save-raw path "${rawRel}" must not contain "..", ".", or empty segments.`,
+    );
+  }
+  let canonicalDir;
+  try {
+    canonicalDir = await realpath(goalDir);
+  } catch {
+    throw new FetchFeedError('ERR_INVALID_OUTPUT_PATH', `Goal directory "${goalDir}" not found.`);
+  }
+  let cur = canonicalDir;
+  for (let i = 0; i < segments.length; i += 1) {
+    cur = path.join(cur, segments[i]);
+    try {
+      const st = await lstat(cur);
+      if (st.isSymbolicLink()) {
+        throw new FetchFeedError(
+          'ERR_INVALID_OUTPUT_PATH',
+          `Symlink encountered along --save-raw path "${rawRel}".`,
+        );
+      }
+      if (i < segments.length - 1 && !st.isDirectory()) {
+        throw new FetchFeedError(
+          'ERR_INVALID_OUTPUT_PATH',
+          `Parent segment "${segments[i]}" is not a directory.`,
+        );
+      }
+      if (i === segments.length - 1 && !st.isFile()) {
+        throw new FetchFeedError(
+          'ERR_INVALID_OUTPUT_PATH',
+          `Target "${rawRel}" exists and is not a regular file.`,
+        );
+      }
+    } catch (err) {
+      if (err instanceof FetchFeedError) throw err;
+      if (err?.code === 'ENOENT') break;
+      throw err;
+    }
+  }
+  const outPath = path.resolve(canonicalDir, ...segments);
+  if (!outPath.startsWith(canonicalDir + path.sep)) {
+    throw new FetchFeedError(
+      'ERR_INVALID_OUTPUT_PATH',
+      `--save-raw path "${rawRel}" escapes goal directory.`,
+    );
+  }
+  return { outPath, relPath: segments.join('/') };
+}
+
+async function atomicWriteBytes(outPath, buf) {
+  const dir = path.dirname(outPath);
+  await mkdir(dir, { recursive: true });
+  const tmpPath = path.join(
+    dir,
+    `.${path.basename(outPath)}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`,
+  );
+  try {
+    await writeFile(tmpPath, buf, { mode: 0o600 });
+    await rename(tmpPath, outPath);
+  } catch (err) {
+    await unlink(tmpPath).catch(() => {});
+    throw err;
+  }
+}
+
+async function assertHostResolvesPublic(hostname, lookupImpl) {
+  const bare = hostname.toLowerCase().replace(/^\[|\]$/g, '');
+  if (net.isIP(bare)) {
+    if (isPrivateIp(bare)) {
+      throw new FetchFeedError('ERR_SSRF_BLOCKED', `Blocked private IP "${bare}".`);
+    }
+    return;
+  }
+  let records;
+  try {
+    records = await lookupImpl(bare, { all: true });
+  } catch (err) {
+    throw new FetchFeedError(
+      'ERR_DNS_FAILED',
+      `DNS lookup failed for "${bare}": ${err?.message ?? String(err)}`,
+    );
+  }
+  if (!Array.isArray(records) || records.length === 0) {
+    throw new FetchFeedError('ERR_DNS_FAILED', `DNS lookup returned no addresses for "${bare}".`);
+  }
+  for (const rec of records) {
+    const addr = typeof rec === 'string' ? rec : rec?.address;
+    if (!addr || isPrivateIp(addr)) {
+      throw new FetchFeedError(
+        'ERR_SSRF_BLOCKED',
+        `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
+      );
+    }
+  }
+}
+
+async function downloadFeedWithRedirects(initialUrl, lookupImpl, fetchImpl, timeoutMs) {
+  const signal = AbortSignal.timeout(timeoutMs);
+  let currentUrl = initialUrl;
+
+  for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
+    const parsed = validateFeedUrl(currentUrl);
+    await assertHostResolvesPublic(parsed.hostname, lookupImpl);
+
+    let res;
+    try {
+      res = await fetchImpl(parsed.href, {
+        method: 'GET',
+        redirect: 'manual',
+        signal,
+        headers: {
+          accept:
+            'application/rss+xml, application/atom+xml, application/xml, application/json, text/xml;q=0.9, */*;q=0.1',
+        },
+      });
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        throw new FetchFeedError('ERR_TIMEOUT', `Feed fetch timed out after ${timeoutMs}ms.`);
+      }
+      throw new FetchFeedError(
+        'ERR_FETCH_FAILED',
+        `Failed to fetch feed: ${err?.message ?? String(err)}`,
+      );
+    }
+
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.('location');
+      if (!loc) {
+        throw new FetchFeedError(
+          'ERR_FETCH_FAILED',
+          `Redirect status ${res.status} missing Location header.`,
+        );
+      }
+      if (hop >= MAX_REDIRECT_HOPS) {
+        throw new FetchFeedError(
+          'ERR_TOO_MANY_REDIRECTS',
+          `Exceeded maximum redirect hops (${MAX_REDIRECT_HOPS}).`,
+        );
+      }
+      try {
+        currentUrl = new URL(loc, parsed.href).href;
+      } catch {
+        throw new FetchFeedError('ERR_UNSAFE_URL', `Invalid redirect Location "${loc}".`);
+      }
+      continue;
+    }
+
+    if (!res.ok) {
+      throw new FetchFeedError(
+        'ERR_HTTP_STATUS',
+        `Upstream returned HTTP ${res.status} for feed URL.`,
+      );
+    }
+
+    const contentLengthHeader = res.headers?.get?.('content-length');
+    if (contentLengthHeader) {
+      const declared = Number(contentLengthHeader);
+      if (Number.isFinite(declared) && declared > MAX_DOWNLOAD_BYTES) {
+        throw new FetchFeedError(
+          'ERR_DOWNLOAD_TOO_LARGE',
+          `Declared Content-Length (${declared} bytes) exceeds 5 MiB download cap.`,
+        );
+      }
+    }
+
+    const chunks = [];
+    let total = 0;
+    if (res.body && typeof res.body.getReader === 'function') {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          const buf = Buffer.from(value);
+          total += buf.byteLength;
+          if (total > MAX_DOWNLOAD_BYTES) {
+            await reader.cancel().catch(() => {});
+            throw new FetchFeedError(
+              'ERR_DOWNLOAD_TOO_LARGE',
+              `Feed download exceeded 5 MiB (${MAX_DOWNLOAD_BYTES} bytes) cap.`,
+            );
+          }
+          chunks.push(buf);
+        }
+      } finally {
+        reader.releaseLock?.();
+      }
+    } else {
+      const arr = Buffer.from(await res.arrayBuffer());
+      if (arr.byteLength > MAX_DOWNLOAD_BYTES) {
+        throw new FetchFeedError(
+          'ERR_DOWNLOAD_TOO_LARGE',
+          `Feed download exceeded 5 MiB (${MAX_DOWNLOAD_BYTES} bytes) cap.`,
+        );
+      }
+      chunks.push(arr);
+    }
+
+    return { buf: Buffer.concat(chunks), finalUrl: parsed.href };
+  }
+  throw new FetchFeedError('ERR_TOO_MANY_REDIRECTS', 'Redirect loop terminated unexpectedly.');
+}
+
+// ---------- Standard RSS 2.0 / Atom 1.0 / JSON Feed Normalization ----------
+
+function decodeEntities(raw) {
+  if (!raw) return '';
+  return raw.replace(/&(#x[0-9a-fA-F]+|#\d+|[a-zA-Z]+);/g, (full, ent) => {
+    switch (ent) {
+      case 'amp':
+        return '&';
+      case 'lt':
+        return '<';
+      case 'gt':
+        return '>';
+      case 'quot':
+        return '"';
+      case 'apos':
+        return "'";
+      case 'nbsp':
+        return ' ';
+      case 'mdash':
+        return '\u2014';
+      case 'ndash':
+        return '\u2013';
+      case 'hellip':
+        return '\u2026';
+      case 'middot':
+        return '\u00b7';
+      case 'lsquo':
+        return '\u2018';
+      case 'rsquo':
+        return '\u2019';
+      case 'ldquo':
+        return '\u201c';
+      case 'rdquo':
+        return '\u201d';
+      default:
+        break;
+    }
+    if (ent.startsWith('#')) {
+      const code =
+        ent[1] === 'x' || ent[1] === 'X'
+          ? Number.parseInt(ent.slice(2), 16)
+          : Number.parseInt(ent.slice(1), 10);
+      if (
+        Number.isInteger(code) &&
+        code > 0 &&
+        code <= 0x10ffff &&
+        !(code >= 0xd800 && code <= 0xdfff)
+      ) {
+        return String.fromCodePoint(code);
+      }
+    }
+    return full;
+  });
+}
+
+function unwrapCdata(raw) {
+  if (!raw) return '';
+  return raw.replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, '$1');
+}
+
+function decodeXmlText(raw) {
+  if (!raw) return '';
+  const hasCdata = raw.includes('<![CDATA[');
+  const unwrapped = unwrapCdata(raw);
+  const text = hasCdata ? unwrapped : decodeEntities(unwrapped);
+  return text.replace(/\s+/g, ' ').trim();
+}
+
+function extractHtmlForSummary(raw) {
+  if (!raw) return '';
+  const unwrapped = unwrapCdata(raw);
+  // XML feeds often escape HTML tags inside <description> / <content type="html">
+  return /&lt;[a-zA-Z/!]/.test(unwrapped) && !/<[a-zA-Z][^>]*>/.test(unwrapped)
+    ? decodeEntities(unwrapped)
+    : unwrapped;
+}
+
+function cleanSummary(raw) {
+  if (!raw) return '';
+  const html = extractHtmlForSummary(raw);
+  const noScripts = html
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, ' ');
+  const blockSeparated = noScripts.replace(
+    /<\/?(?:p|div|br|hr|li|ul|ol|h[1-6]|blockquote|pre|tr|td|th|section|article|header|footer|figure|figcaption)\b[^>]*>/gi,
+    ' ',
+  );
+  const stripped = blockSeparated.replace(/<[^>]+>/g, '');
+  const decoded = decodeEntities(stripped).replace(/\s+/g, ' ').trim();
+  if (decoded.length <= MAX_SUMMARY_CHARS) return decoded;
+  return `${decoded.slice(0, MAX_SUMMARY_CHARS - 1).trimEnd()}…`;
+}
+
+function normalizeIsoDate(raw) {
+  if (raw === null || raw === undefined || raw === '') return null;
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 0 && raw < 1e12 ? raw * 1000 : raw;
+    const d = new Date(ms);
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    if (!trimmed) return null;
+    if (/^\d{9,13}$/.test(trimmed)) {
+      const n = Number(trimmed);
+      const ms = trimmed.length <= 10 ? n * 1000 : n;
+      const d = new Date(ms);
+      return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+    }
+    const ms = Date.parse(trimmed);
+    if (Number.isFinite(ms)) return new Date(ms).toISOString();
+  }
+  return null;
+}
+
+function normalizeHttpsImageHint(rawUrl) {
+  if (typeof rawUrl !== 'string') return null;
+  const trimmed = decodeEntities(rawUrl).trim();
+  if (!trimmed.startsWith('https://')) return null;
+  try {
+    const u = new URL(trimmed);
+    return u.protocol === 'https:' ? u.href : null;
+  } catch {
+    return null;
+  }
+}
+
+function extractFirstImgFromHtml(rawHtml) {
+  if (!rawHtml) return null;
+  const html = extractHtmlForSummary(rawHtml);
+  const imgRe = /<img\b[^>]*?\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/gi;
+  for (const m of html.matchAll(imgRe)) {
+    const cand = normalizeHttpsImageHint(m[1] ?? m[2]);
+    if (cand) return cand;
+  }
+  return null;
+}
+
+function parseXmlAttrs(attrStr) {
+  const attrs = {};
+  const re = /([a-zA-Z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
+  for (const m of attrStr.matchAll(re)) {
+    attrs[m[1].toLowerCase()] = decodeEntities(m[2] ?? m[3] ?? '');
+  }
+  return attrs;
+}
+
+function extractTagContent(block, tagNames) {
+  for (const tag of tagNames) {
+    const escaped = tag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`<${escaped}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${escaped}>`, 'i');
+    const m = re.exec(block);
+    if (m) return m[1];
+  }
+  return '';
+}
+
+function extractXmlImageHint(block, htmlBodies) {
+  // 1. <enclosure url="..." type="image/...">
+  for (const m of block.matchAll(/<enclosure\b([^>]*)\/?\s*>/gi)) {
+    const attrs = parseXmlAttrs(m[1]);
+    const type = (attrs.type ?? '').toLowerCase();
+    const url = normalizeHttpsImageHint(attrs.url);
+    if (url && (type.startsWith('image/') || /\.(?:jpe?g|png|webp|gif)(?:\?|$)/i.test(url))) {
+      return url;
+    }
+  }
+  // 2. <media:content url="..."> / <media:thumbnail url="...">
+  for (const m of block.matchAll(/<media:(?:content|thumbnail)\b([^>]*)\/?\s*>/gi)) {
+    const attrs = parseXmlAttrs(m[1]);
+    const type = (attrs.type ?? '').toLowerCase();
+    const medium = (attrs.medium ?? '').toLowerCase();
+    const url = normalizeHttpsImageHint(attrs.url);
+    if (
+      url &&
+      (!type || type.startsWith('image/')) &&
+      (!medium || medium === 'image') &&
+      !type.startsWith('video/') &&
+      !type.startsWith('audio/')
+    ) {
+      return url;
+    }
+  }
+  // 3. Atom <link rel="enclosure" type="image/..." href="...">
+  for (const m of block.matchAll(/<link\b([^>]*)\/?\s*>/gi)) {
+    const attrs = parseXmlAttrs(m[1]);
+    if (
+      (attrs.rel ?? '').toLowerCase() === 'enclosure' &&
+      (attrs.type ?? '').toLowerCase().startsWith('image/')
+    ) {
+      const url = normalizeHttpsImageHint(attrs.href);
+      if (url) return url;
+    }
+  }
+  // 4. First https:// <img src="..."> inside description/content
+  for (const body of htmlBodies) {
+    const found = extractFirstImgFromHtml(body);
+    if (found) return found;
+  }
+  return null;
+}
+
+function resolveLinkUrl(rawHref, baseUrl) {
+  if (!rawHref) return null;
+  const cleaned = decodeXmlText(rawHref);
+  if (!cleaned) return null;
+  try {
+    return baseUrl ? new URL(cleaned, baseUrl).href : new URL(cleaned).href;
+  } catch {
+    return cleaned;
+  }
+}
+
+function parseRss2(xml, sourceUrl) {
+  const firstItemIdx = xml.search(/<item\b/i);
+  const headerPart = firstItemIdx === -1 ? xml : xml.slice(0, firstItemIdx);
+  const feedTitle = decodeXmlText(extractTagContent(headerPart, ['title']));
+  const items = [];
+
+  for (const m of xml.matchAll(/<item\b[^>]*>([\s\S]*?)<\/item>/gi)) {
+    const block = m[1];
+    const title = decodeXmlText(extractTagContent(block, ['title']));
+    let link = resolveLinkUrl(extractTagContent(block, ['link']), sourceUrl);
+    if (!link) {
+      const guid = decodeXmlText(extractTagContent(block, ['guid']));
+      if (/^https?:\/\//i.test(guid)) link = guid;
+    }
+    const pubRaw = decodeXmlText(
+      extractTagContent(block, ['pubDate', 'dc:date', 'published', 'updated']),
+    );
+    const publishedAt = normalizeIsoDate(pubRaw);
+    const contentEncoded = extractTagContent(block, ['content:encoded']);
+    const description = extractTagContent(block, ['description']);
+    const summary = cleanSummary(description || contentEncoded);
+    const imageHint = extractXmlImageHint(block, [contentEncoded, description]);
+    items.push({ title, link, publishedAt, summary, imageHint });
+  }
+
+  return { format: 'rss2', feedTitle, items };
+}
+
+function extractAtomEntryLink(block, sourceUrl) {
+  let fallback = null;
+  for (const m of block.matchAll(/<link\b([^>]*)\/?\s*>/gi)) {
+    const attrs = parseXmlAttrs(m[1]);
+    if (!attrs.href) continue;
+    const rel = (attrs.rel ?? 'alternate').toLowerCase();
+    if (rel === 'alternate') {
+      return resolveLinkUrl(attrs.href, sourceUrl);
+    }
+    if (!fallback && rel !== 'self' && rel !== 'enclosure' && rel !== 'replies') {
+      fallback = resolveLinkUrl(attrs.href, sourceUrl);
+    }
+  }
+  return fallback;
+}
+
+function parseAtom(xml, sourceUrl) {
+  const firstEntryIdx = xml.search(/<entry\b/i);
+  const headerPart = firstEntryIdx === -1 ? xml : xml.slice(0, firstEntryIdx);
+  const feedTitle = decodeXmlText(extractTagContent(headerPart, ['title']));
+  const items = [];
+
+  for (const m of xml.matchAll(/<entry\b[^>]*>([\s\S]*?)<\/entry>/gi)) {
+    const block = m[1];
+    const title = decodeXmlText(extractTagContent(block, ['title']));
+    const link = extractAtomEntryLink(block, sourceUrl);
+    const pubRaw = decodeXmlText(extractTagContent(block, ['published', 'updated']));
+    const publishedAt = normalizeIsoDate(pubRaw);
+    const summaryRaw = extractTagContent(block, ['summary']);
+    const contentRaw = extractTagContent(block, ['content']);
+    const summary = cleanSummary(summaryRaw || contentRaw);
+    const imageHint = extractXmlImageHint(block, [contentRaw, summaryRaw]);
+    items.push({ title, link, publishedAt, summary, imageHint });
+  }
+
+  return { format: 'atom', feedTitle, items };
+}
+
+function parseJsonFeed(rawText, sourceUrl) {
+  let parsed;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    throw new FetchFeedError(
+      'ERR_NOT_A_FEED',
+      'Response is not standard RSS 2.0, Atom 1.0, or JSON feed; use browser tools (ego-browser/browser-use) if available.',
+    );
+  }
+
+  // 1) JSON Feed 1.1: { version?, title?, items: [...] }
+  if (
+    parsed &&
+    typeof parsed === 'object' &&
+    !Array.isArray(parsed) &&
+    Array.isArray(parsed.items)
+  ) {
+    const feedTitle = typeof parsed.title === 'string' ? parsed.title.trim() : '';
+    const items = parsed.items
+      .filter((it) => it && typeof it === 'object')
+      .map((it) => {
+        const title = typeof it.title === 'string' ? it.title.trim() : '';
+        const rawLink = it.url ?? it.external_url ?? it.link ?? null;
+        const link = typeof rawLink === 'string' ? resolveLinkUrl(rawLink, sourceUrl) : null;
+        const publishedAt = normalizeIsoDate(
+          it.date_published ?? it.date_modified ?? it.publishedAt ?? it.created,
+        );
+        const body = it.summary ?? it.content_text ?? it.content_html ?? it.content ?? '';
+        const summary = cleanSummary(typeof body === 'string' ? body : '');
+        const imageHint =
+          normalizeHttpsImageHint(it.image ?? it.banner_image) ??
+          extractFirstImgFromHtml(typeof it.content_html === 'string' ? it.content_html : '');
+        return { title, link, publishedAt, summary, imageHint };
+      });
+    return { format: 'json', feedTitle, items };
+  }
+
+  // 2) Public JSON array feed (e.g., V2EX /api/topics/hot.json)
+  if (Array.isArray(parsed)) {
+    const validObjects = parsed.filter(
+      (it) => it && typeof it === 'object' && !Array.isArray(it) && typeof it.title === 'string',
+    );
+    if (parsed.length > 0 && validObjects.length === 0) {
+      throw new FetchFeedError(
+        'ERR_NOT_A_FEED',
+        'Response is not standard RSS 2.0, Atom 1.0, or JSON feed; use browser tools (ego-browser/browser-use) if available.',
+      );
+    }
+    let feedTitle = '';
+    try {
+      if (sourceUrl) feedTitle = new URL(sourceUrl).hostname;
+    } catch {
+      feedTitle = '';
+    }
+    const items = validObjects.map((it) => {
+      const title = it.title.trim();
+      const rawLink = it.url ?? it.link ?? null;
+      const link = typeof rawLink === 'string' ? resolveLinkUrl(rawLink, sourceUrl) : null;
+      const publishedAt = normalizeIsoDate(
+        it.created ?? it.date_published ?? it.publishedAt ?? it.last_modified,
+      );
+      const body = it.content ?? it.content_rendered ?? it.summary ?? '';
+      const summary = cleanSummary(typeof body === 'string' ? body : '');
+      const imageHint =
+        normalizeHttpsImageHint(it.image ?? it.banner_image) ??
+        extractFirstImgFromHtml(typeof it.content_rendered === 'string' ? it.content_rendered : '');
+      return { title, link, publishedAt, summary, imageHint };
+    });
+    return { format: 'json', feedTitle, items };
+  }
+
+  throw new FetchFeedError(
+    'ERR_NOT_A_FEED',
+    'Response is not standard RSS 2.0, Atom 1.0, or JSON feed; use browser tools (ego-browser/browser-use) if available.',
+  );
+}
+
+export function parseFeedContent(rawText, sourceUrl = '') {
+  if (typeof rawText !== 'string') {
+    throw new FetchFeedError(
+      'ERR_NOT_A_FEED',
+      'Response is not standard RSS 2.0, Atom 1.0, or JSON feed; use browser tools (ego-browser/browser-use) if available.',
+    );
+  }
+  const trimmed = rawText.replace(/^\uFEFF/, '').trim();
+  if (!trimmed) {
+    throw new FetchFeedError(
+      'ERR_NOT_A_FEED',
+      'Response is empty; not a standard RSS 2.0, Atom 1.0, or JSON feed.',
+    );
+  }
+
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return parseJsonFeed(trimmed, sourceUrl);
+  }
+
+  const head = trimmed.slice(0, 2048);
+  if (/^<!doctype\s+html\b/i.test(head) || /^<html\b/i.test(head)) {
+    throw new FetchFeedError(
+      'ERR_NOT_A_FEED',
+      'Response is not standard RSS 2.0, Atom 1.0, or JSON feed; use browser tools (ego-browser/browser-use) if available.',
+    );
+  }
+  if (/<rss\b/i.test(head) || /<rdf:RDF\b/i.test(head)) {
+    return parseRss2(trimmed, sourceUrl);
+  }
+  if (
+    /<feed\b/i.test(head) &&
+    (/<entry\b/i.test(trimmed) || /http:\/\/www\.w3\.org\/2005\/Atom/i.test(head))
+  ) {
+    return parseAtom(trimmed, sourceUrl);
+  }
+
+  throw new FetchFeedError(
+    'ERR_NOT_A_FEED',
+    'Response is not standard RSS 2.0, Atom 1.0, or JSON feed; use browser tools (ego-browser/browser-use) if available.',
+  );
+}
+
+export async function fetchFeed(options) {
+  const {
+    url,
+    dir = process.cwd(),
+    issueId,
+    saveRaw = null,
+    limit = DEFAULT_LIMIT,
+    sinceHours = null,
+    now = null,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    lookup = dnsLookup,
+    fetchImpl = globalThis.fetch,
+  } = options;
+
+  if (!issueId || typeof issueId !== 'string' || !issueId.trim()) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', 'Required flag --issue-id is missing.');
+  }
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_LIMIT) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', `--limit must be an integer in 1..${MAX_LIMIT}.`);
+  }
+  if (sinceHours !== null && (!Number.isFinite(sinceHours) || sinceHours <= 0)) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', '--since-hours must be a positive number.');
+  }
+  const nowMs = now ? Date.parse(now) : Date.now();
+  if (!Number.isFinite(nowMs)) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', 'Invalid --now ISO timestamp.');
+  }
+
+  const goalDir = path.resolve(dir);
+
+  // 1. T2 lock check FIRST before any DNS/HTTP call
+  await assertExternalAllowedForIssue(goalDir, issueId.trim());
+
+  // 2. Validate --save-raw path & URL before network activity
+  const saveTarget = saveRaw ? await validateSaveRawPath(goalDir, saveRaw) : null;
+  validateFeedUrl(url);
+
+  // 3. Download with manual redirects & per-hop anti-SSRF DNS checks
+  const { buf, finalUrl } = await downloadFeedWithRedirects(url, lookup, fetchImpl, timeoutMs);
+  const rawText = buf.toString('utf8');
+
+  // 4. Parse as standard RSS 2.0 / Atom 1.0 / JSON feed (reject HTML pages cleanly)
+  const parsed = parseFeedContent(rawText, finalUrl);
+
+  // 5. Save raw bytes atomically if requested (only after verifying valid feed)
+  if (saveTarget) {
+    await atomicWriteBytes(saveTarget.outPath, buf);
+  }
+
+  // 6. Apply --since-hours filter (keeping items with publishedAt: null) and --limit
+  let filtered = parsed.items;
+  if (sinceHours !== null) {
+    const cutoffMs = nowMs - sinceHours * 3_600_000;
+    filtered = filtered.filter((item) => {
+      if (item.publishedAt === null) return true;
+      const ts = Date.parse(item.publishedAt);
+      return Number.isFinite(ts) ? ts >= cutoffMs : true;
+    });
+  }
+  const sliced = filtered.slice(0, limit);
+
+  return {
+    ok: true,
+    format: parsed.format,
+    feedTitle: parsed.feedTitle,
+    sourceUrl: finalUrl,
+    rawPath: saveTarget ? saveTarget.relPath : null,
+    totalParsed: parsed.items.length,
+    count: sliced.length,
+    items: sliced,
+  };
+}
+
+function parseCliArgs(argv) {
+  const flags = {};
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (!arg.startsWith('--')) {
+      throw new FetchFeedError('ERR_INVALID_ARGS', `Unexpected positional argument "${arg}".`);
+    }
+    const key = arg.slice(2);
+    const val = argv[i + 1];
+    if (val === undefined) {
+      throw new FetchFeedError('ERR_INVALID_ARGS', `Missing value for flag "--${key}".`);
+    }
+    flags[key] = val;
+    i += 1;
+  }
+  return flags;
+}
+
+function parseIntFlag(raw, fallback, name) {
+  if (raw === undefined) return fallback;
+  if (!/^\d+$/.test(raw)) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', `Flag "--${name}" must be a positive integer.`);
+  }
+  return Number.parseInt(raw, 10);
+}
+
+function parsePositiveNumFlag(raw, name) {
+  if (raw === undefined) return null;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n <= 0) {
+    throw new FetchFeedError('ERR_INVALID_ARGS', `Flag "--${name}" must be a positive number.`);
+  }
+  return n;
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h')) {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
+  try {
+    const flags = parseCliArgs(argv);
+    if (!flags.url || !flags['issue-id']) {
+      throw new FetchFeedError(
+        'ERR_INVALID_ARGS',
+        'Required flags: --url <https://...> --issue-id <issueId> (run --help for usage)',
+      );
+    }
+    const result = await fetchFeed({
+      url: flags.url,
+      dir: flags.dir ?? process.cwd(),
+      issueId: flags['issue-id'],
+      saveRaw: flags['save-raw'] ?? null,
+      limit: parseIntFlag(flags.limit, DEFAULT_LIMIT, 'limit'),
+      sinceHours: parsePositiveNumFlag(flags['since-hours'], 'since-hours'),
+      now: flags.now ?? null,
+    });
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  } catch (err) {
+    if (err instanceof FetchFeedError) {
+      process.stdout.write(
+        `${JSON.stringify({ ok: false, code: err.code, reason: err.reason })}\n`,
+      );
+      process.exitCode = 1;
+      return;
+    }
+    process.stdout.write(
+      `${JSON.stringify({
+        ok: false,
+        code: 'ERR_INTERNAL',
+        reason: err?.message ?? String(err),
+      })}\n`,
+    );
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
+  await main();
+}

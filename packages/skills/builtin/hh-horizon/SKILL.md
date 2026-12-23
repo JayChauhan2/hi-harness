@@ -7,6 +7,8 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 
 本技能实现 **Spec-Driven Knowledge Production（规范驱动的个人知识生产闭环）**。**运行节奏由调用方 Goal 定时计划或按需调研请求决定**：周期期号 `<issueId>` 默认取 `<YYYY-MM-DD>`，按需专题简报取 `<YYYY-MM-DD>-<slug>`；动态幂等键统一为 `hh-horizon:<issueId>`。工作区位于当前 Goal 目录 `note/` 下，所有脚本经 `node "<skill-root>/scripts/<name>.mjs"` 运行，**只写当前 Goal 目录，绝不写入 `<skill-root>`**。
 
+> **脚本黑盒铁律**：严禁 `read_file` 读取 `scripts/*.mjs` 源码！不清楚任何脚本的参数或 JSON 格式时，直接执行 `node "<skill-root>/scripts/<name>.mjs" --help` 即可。
+
 ## 活的内容 Spec 与同步协议
 
 | 文件                                | 角色                                                                                      | 变更规则                                                                             |
@@ -57,8 +59,8 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 ### 阶段 1 · 本地准备选题（Goal Session）
 
 1. **回执与账本**：确定 `<issueId>`，先查 `goals_list_progress({ goalId, idempotencyKey: "hh-horizon:<issueId>" })` 并运行 `ledger.mjs init`（首次）与 `ledger.mjs context --dir . --issue-id <issueId>`；已有回执则补齐 `issue(state: "sent")` 直接退出，遇 `CORRUPT_LEDGER` 立刻停产且不覆盖原文件。
-2. **扫源与全量历史防重（`news` + `method` 均必做）**：按 [sources.md](sources.md) 双语抽样与漏选检查；**动笔前必须对每条 `news` 候选和每篇 `method` 洞见/哲学主题执行全量历史检索**：`ledger.mjs lookup --dir . --event-key <key> --url <url> --topic <核心概念/主题词>`，严禁换个标题重复写过往已讲事件、概念、框架或观点（确有实质新证据或新角度时须显式记录 `priorId` + `delta`）。
-3. **ZPD 判定与规划**：完成冷启动 `method` 判定，在 `note/drafts/<issueId>/plan.json` 写清每篇单句目的、候选/漏选依据、历史查重结果与核验清单；两篇均不达标则安静记 `issue(state: "empty")`，不发动态也不通知主聊。
+2. **扫源与全量历史防重（`news` + `method` 均必做）**：按 [sources.md](sources.md) 用 `fetch-feed.mjs` 双语抽样扫源与漏选检查；**动笔前必须对每条 `news` 候选和每篇 `method` 洞见/哲学主题执行全量历史检索**：`ledger.mjs lookup --dir . --event-key <key> --url <url> --topic <核心概念/主题词>`，严禁换个标题重复写过往已讲事件、概念、框架或观点（确有实质新证据或新角度时须显式记录 `priorId` + `delta`）。
+3. **ZPD 判定与规划**：完成冷启动 `method` 判定，在 `note/drafts/<issueId>/plan.json` 写清每篇单句目的、候选/漏选依据、历史查重结果与核验清单；两篇均不达标则安静记 `issue(state: "empty")` 后运行 `ledger.mjs cleanup-drafts --dir . --issue-id <issueId>` 清理草稿，不发动态也不通知主聊。
 
 ### 阶段 2 · 异步生产报告（遵循 `hh-goal/playbooks/delegate.md`）
 
@@ -76,7 +78,7 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 
 1. **精选封面 `cover`**：从过检图片选最清晰抢眼的横版主图，高清落盘持久化路径 `note/issues/<issueId>-cover.<ext>`（发布后不可移删）；全期无图则省略。
 2. **正式动态**：调用 `goals_publish_progress` **仅一次**（`idempotencyKey: "hh-horizon:<issueId>"`、`kind: "insight"`、原生 `emoji`、过检 `summary`/`content`、可选 `cover`、`evidenceRefs`、`attachments`），回执写入 `editions.jsonl` 的 `issue(state: "sent")`。
-3. **主聊提醒与产物卡**：发布成功后调用 `goals_notify(wake: "now")`，附 1–2 句要点及已发布 HTML **完整绝对路径**，提示主聊发送精炼提醒并通过 `request_output`（`content: { type: "artifacts", data: { artifacts: [...] } }`，1–2 条消息）展示可预览卡片；重试已发不重推。
+3. **主聊提醒、产物卡与清理草稿**：发布成功后调用 `goals_notify(wake: "now")`，附 1–2 句要点及已发布 HTML **完整绝对路径**，提示主聊发送精炼提醒并通过 `request_output`（`content: { type: "artifacts", data: { artifacts: [...] } }`，1–2 条消息）展示可预览卡片（重试已发不重推）；最后运行 `node "<skill-root>/scripts/ledger.mjs" cleanup-drafts --dir . --issue-id <issueId>` 清理 `note/drafts/<issueId>/` 临时过程素材（保留 `note/issues/` 成品与封面及 Spec/台账）。
 
 ### 阶段 5 · 人类反馈同步到 Goal Session
 
@@ -91,6 +93,7 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 | 语义 `.src.html` 规范、头图/配图抓压、4 套版式与 `render-html.mjs`          | [playbooks/editorial-layout.md](playbooks/editorial-layout.md) |
 | 阶段 3 独立异步质量检查标准（N1–C2 硬门禁 + 视觉/封面/技术验收）            | [playbooks/qa-review.md](playbooks/qa-review.md)               |
 | 首次安装检视已有目标与选项 A 融合流程                                       | [playbooks/first-run.md](playbooks/first-run.md)               |
-| 账本初始化、上下文合并、查重、原子追加与 T2 锁检脚本                        | `scripts/ledger.mjs`                                           |
+| 账本初始化、上下文合并、查重、原子追加、T2 锁检与发布后草稿清理脚本         | `scripts/ledger.mjs`                                           |
+| 标准 RSS 2.0 / Atom 1.0 / JSON Feed 防 SSRF 抓取、落盘原文件与精简解析脚本  | `scripts/fetch-feed.mjs`                                       |
 | 公开原文图片防 SSRF / 遵循 T2 锁的安全抓取与压缩脚本                        | `scripts/fetch-image.mjs`                                      |
 | 零外链纯静态 HTML 离线编译与安全校验脚本（支持 `.hz-hero` 与 800 KiB 预算） | `scripts/render-html.mjs`                                      |

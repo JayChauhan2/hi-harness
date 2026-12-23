@@ -1,6 +1,18 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { mkdir, open, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rename,
+  rm,
+  stat,
+  unlink,
+  writeFile,
+} from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
 import { isDeepStrictEqual } from 'node:util';
@@ -1672,13 +1684,160 @@ async function cmdCheckExternalAllowed(noteDir, flags) {
   return { ok: true, allowed: true, issueId };
 }
 
-async function main() {
+const SAFE_ISSUE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+
+async function sumDirectoryBytesNoSymlinks(dirPath) {
+  let total = 0;
+  const entries = await readdir(dirPath, { withFileTypes: true });
+  for (const entry of entries) {
+    const full = path.join(dirPath, entry.name);
+    const st = await lstat(full);
+    if (st.isSymbolicLink()) continue;
+    if (st.isDirectory()) {
+      total += await sumDirectoryBytesNoSymlinks(full);
+    } else if (st.isFile()) {
+      total += st.size;
+    }
+  }
+  return total;
+}
+
+async function cmdCleanupDrafts(noteDir, flags) {
+  const issueId = flags['issue-id'];
+  if (typeof issueId !== 'string' || !SAFE_ISSUE_ID_RE.test(issueId)) {
+    throw new LedgerError(
+      'INVALID_ARGS',
+      'cleanup-drafts requires a safe single-segment --issue-id matching /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.',
+    );
+  }
+  let existingRaw = '';
   try {
-    const { command, flags } = parseArgs(process.argv.slice(2));
+    existingRaw = await readFile(path.join(noteDir, 'editions.jsonl'), 'utf8');
+  } catch (err) {
+    if (err?.code !== 'ENOENT') throw err;
+  }
+  const events = parseEditionsFile(existingRaw, 'note/editions.jsonl');
+  let latestIssue = null;
+  for (const ev of events) {
+    if (ev.type === 'issue' && ev.issueId === issueId) {
+      latestIssue = ev;
+    }
+  }
+  if (!latestIssue || (latestIssue.state !== 'sent' && latestIssue.state !== 'empty')) {
+    throw new LedgerError(
+      'ERR_ISSUE_NOT_FINALIZED',
+      `Cannot clean up drafts for "${issueId}": editions.jsonl has no terminal issue state ("sent" or "empty").`,
+      { issueId, currentState: latestIssue ? latestIssue.state : null },
+    );
+  }
+
+  let canonicalNoteDir;
+  try {
+    canonicalNoteDir = await realpath(noteDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { ok: true, issueId, removed: false, bytesFreed: 0 };
+    }
+    throw err;
+  }
+
+  const draftsDir = path.join(canonicalNoteDir, 'drafts');
+  let draftsStat;
+  try {
+    draftsStat = await lstat(draftsDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { ok: true, issueId, removed: false, bytesFreed: 0 };
+    }
+    throw err;
+  }
+  if (draftsStat.isSymbolicLink() || !draftsStat.isDirectory()) {
+    throw new LedgerError(
+      'ERR_INVALID_PATH',
+      'Refusing to clean drafts: note/drafts is a symlink or not a directory.',
+    );
+  }
+
+  const targetDir = path.join(draftsDir, issueId);
+  let targetStat;
+  try {
+    targetStat = await lstat(targetDir);
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      return { ok: true, issueId, removed: false, bytesFreed: 0 };
+    }
+    throw err;
+  }
+  if (targetStat.isSymbolicLink()) {
+    throw new LedgerError(
+      'ERR_INVALID_PATH',
+      `Refusing to clean drafts: note/drafts/${issueId} is a symlink.`,
+    );
+  }
+  if (!targetStat.isDirectory()) {
+    throw new LedgerError(
+      'ERR_INVALID_PATH',
+      `Refusing to clean drafts: note/drafts/${issueId} is not a directory.`,
+    );
+  }
+  const canonicalTarget = await realpath(targetDir);
+  const canonicalDrafts = await realpath(draftsDir);
+  if (
+    path.dirname(canonicalTarget) !== canonicalDrafts ||
+    path.basename(canonicalTarget) !== issueId
+  ) {
+    throw new LedgerError(
+      'ERR_INVALID_PATH',
+      `Refusing to clean drafts: resolved path escapes note/drafts/${issueId}.`,
+    );
+  }
+
+  const bytesFreed = await sumDirectoryBytesNoSymlinks(canonicalTarget);
+  await rm(canonicalTarget, { recursive: true, force: true });
+  return { ok: true, issueId, removed: true, bytesFreed };
+}
+
+const HELP_TEXT = `ledger.mjs — Living Spec & append-only ledger CLI for hh-horizon (never edit note/ files raw; run --help instead of reading source)
+
+Commands & Flags:
+  init                   --dir <goalDir>
+  context                --dir <goalDir> [--issue-id <id>] [--now <ISO>] [--builtin-sources <jsonPath>]
+  lookup                 --dir <goalDir> [--event-key <key>] [--url <url>]... [--topic <text>]
+  append                 --dir <goalDir> (--json '<json>' | --input <file|->)
+  set-preferences        --dir <goalDir> (--json '<json>' | --input <file|->)
+  set-sources            --dir <goalDir> (--json '<json>' | --input <file|->)
+  check-external-allowed --dir <goalDir> --issue-id <id>
+  cleanup-drafts         --dir <goalDir> --issue-id <id>   (removes note/drafts/<id> only after issue state is sent|empty)
+  --help | -h | help     Print this usage and exit 0
+
+Minimal Valid JSON Payloads:
+  coverage      {"v":1,"id":"cov:2026-12-23:hn","at":"2026-12-23T08:00:00Z","type":"coverage","issueId":"2026-12-23","sourceId":"https://hnrss.org/frontpage","tier":1,"result":"used"}
+                (results: used|noDelta|notSelected|noTool|noGrant|timeout|rateLimited|unreadable|gone|audienceDenied|isolationUnavailable)
+  article       {"v":1,"id":"art:2026-12-23:news","at":"2026-12-23T08:10:00Z","type":"article","articleId":"2026-12-23-news","issueId":"2026-12-23","slot":"news","title":"...","path":"note/issues/2026-12-23-news.html","items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
+                (optional per item: "priorId":"...","delta":"...")
+  issue         {"v":1,"id":"iss:2026-12-23","at":"2026-12-23T08:15:00Z","type":"issue","issueId":"2026-12-23","state":"sent","articleIds":["2026-12-23-news"],"omitted":[{"slot":"method","reason":"cold_start_insufficient_user_context"}],"receipt":"progress_id"}
+                (states: empty|ready|sent|unknown)
+  internalStart {"v":1,"id":"internalStart:2026-12-23","at":"2026-12-23T08:05:00Z","type":"internalStart","issueId":"2026-12-23"}
+  question      {"v":1,"id":"q:1","at":"2026-12-23T09:00:00Z","type":"question","articleId":"2026-12-23-news","ref":"chat:1","text":"..."}
+  answered      {"v":1,"id":"ans:1","at":"2026-12-23T09:05:00Z","type":"answered","questionId":"q:1","answerRef":"chat:2"}
+  preferences   {"v":1,"rules":[{"scope":"all","key":"topics","value":["AI","systems"],"ref":"user:1","at":"2026-12-23T08:00:00Z"}]}
+                (scope: all|news|method; key: sourceMode|topics|exclude|language|format|template|instruction)
+  sources       {"v":1,"confirmed":[{"id":"https://openai.com/news/rss.xml","scope":"all","tier":0,"ref":"user:1","at":"2026-12-23T08:00:00Z"}],"discovered":[],"blocked":[]}
+                (blocked items add "reason":"user"|"gone"; IDs reject credentials, tokens, signatures, #fragments)
+`;
+
+async function main() {
+  const argv = process.argv.slice(2);
+  if (argv.includes('--help') || argv.includes('-h') || argv[0] === 'help') {
+    process.stdout.write(HELP_TEXT);
+    return;
+  }
+  try {
+    const { command, flags } = parseArgs(argv);
     if (!command) {
       throw new LedgerError(
         'INVALID_ARGS',
-        'Usage: ledger.mjs <init|context|lookup|append|set-preferences|set-sources|check-external-allowed> [options]',
+        'Usage: ledger.mjs <init|context|lookup|append|set-preferences|set-sources|check-external-allowed|cleanup-drafts> [options] (run --help for schemas)',
       );
     }
     const goalDir = path.resolve(flags.dir ?? process.cwd());
@@ -1705,6 +1864,9 @@ async function main() {
         break;
       case 'check-external-allowed':
         result = await cmdCheckExternalAllowed(noteDir, flags);
+        break;
+      case 'cleanup-drafts':
+        result = await cmdCleanupDrafts(noteDir, flags);
         break;
       default:
         throw new LedgerError('INVALID_ARGS', `Unknown command "${command}".`);
