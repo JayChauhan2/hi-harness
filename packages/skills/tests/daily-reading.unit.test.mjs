@@ -50,6 +50,53 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(doc.content, /hh-goal\/playbooks\/delegate\.md/);
   assert.match(doc.content, /internalStart/);
 
+  // Content-quality contracts in SKILL.md (multi-item news digest, decision-first method, Feed card rules)
+  assert.match(doc.content, /目标 3 条/);
+  assert.match(doc.content, /至少 2 条不同事件/);
+  assert.match(doc.content, /类比失效边界/);
+  assert.match(doc.content, /从读者要做的决定开场/);
+  assert.match(doc.content, /建议 30 字内/);
+  assert.match(doc.content, /首屏禁区/);
+  assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
+
+  // Freshness, real-time discovery entrypoints, omission check, and T2 append slot in sources.md
+  const sourcesMd = await readSkillFile(workspace, 'daily-reading', 'sources.md', {
+    source: 'builtin',
+  });
+  for (const url of [
+    'https://news.ycombinator.com/',
+    'https://www.v2ex.com/?tab=hot',
+    'https://github.com/trending',
+    'https://www.techmeme.com/',
+    'https://www.ithome.com/',
+    'https://www.producthunt.com/',
+    'https://top.baidu.com/board?tab=realtime',
+    'https://news.google.com/',
+  ]) {
+    assert.ok(sourcesMd.includes(url), `sources.md must include discovery entrypoint ${url}`);
+  }
+  assert.match(sourcesMd, /72 小时/);
+  assert.match(sourcesMd, /168 小时/);
+  assert.match(sourcesMd, /先做漏选检查/);
+  assert.match(sourcesMd, /禁止用“跨界”当作排除热门主业的理由/);
+  assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);
+
+  // Binary 1/0 reader-first QA gates (N1-N3, M1, C1-C2) + preserved technical/visual checks & schema
+  const qaMd = await readSkillFile(workspace, 'daily-reading', 'playbooks/qa-review.md', {
+    source: 'builtin',
+  });
+  assert.match(qaMd, /先遮住附件/);
+  for (const gate of ['**N1**', '**N2**', '**N3**', '**M1**', '**C1**', '**C2**']) {
+    assert.ok(qaMd.includes(gate), `playbooks/qa-review.md must define binary gate ${gate}`);
+  }
+  assert.match(qaMd, /禁止平均分抵消/);
+  assert.match(qaMd, /绝不把同会话自评当成人类喜欢的证据/);
+  assert.match(qaMd, /"checkedDimensions"/);
+  assert.ok(
+    qaMd.indexOf('**N1**') < qaMd.indexOf('### A. 视觉、内联 SVG 与配图准确性'),
+    'Binary reader-first QA gates must precede the technical/visual checklist',
+  );
+
   const requiredFiles = [
     'SKILL.md',
     'sources.md',
