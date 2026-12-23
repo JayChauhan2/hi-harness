@@ -621,26 +621,34 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   const newsMetaPath = join(noteDir, 'drafts', 'news.meta.json');
   await writeFile(newsMetaPath, JSON.stringify(buildMeta('zh-CN', 'news')), 'utf8');
 
-  // 1) Clean 2-section news issue with hero + table + inline emphasis (>= 500 chars, avg >= 180) passes --strict cleanly
+  // 1) Clean 4-section news issue with hero + table + inline emphasis (>= 1400 chars, avg >= 180) passes --strict cleanly without quietDayReason
   const cleanSrc = join(noteDir, 'drafts', 'clean.src.html');
   const cleanOut = join(noteDir, 'issues', '2026-12-23-news.html');
   await writeFile(
     cleanSrc,
     `<article data-register="brief">
   <h1>四小时储能成本跌破燃气调峰门槛，跨省现货市场同步改用 15 分钟出清</h1>
-  <p>公开调度与实测账本显示，2026 年四小时电网级电池储能的平准化度电成本已系统性低于新建燃气调峰机组，同时跨省电力现货结算周期进一步缩短，直接影响储能电站收益测算与调度系统改造节奏<cite data-ref="1.1"></cite>。</p>
+  <p>公开调度与实测账本显示，2026 年四小时电网级电池储能的平准化度电成本已系统性低于新建燃气调峰机组，同时跨省电力现货结算周期进一步缩短，直接影响储能电站收益测算、电网侧并网审批与调度系统改造节奏<cite data-ref="1.1"></cite>。</p>
   <figure>
     <img data-local-src="note/drafts/fig.png" alt="成本曲线" />
     <figcaption>图 1：公开实测数据（来源：年度报告）。</figcaption>
   </figure>
   <section>
     <h2>储能成本下探的真实动因：循环寿命与融资利差双降</h2>
-    <p>根据 2026 年度公开电力系统成本报告对北美与欧洲 42 座投运项目的复核，四小时级储能成本下降的核心动因并非单纯电芯降价，而是 <mark>等效满充循环寿命由 4000 次抬升至 6500 次</mark> 与 <strong>项目融资利差收窄 140 个基点</strong> 的叠加结果<cite data-ref="1.1"></cite>。对新建电网侧储能项目而言，投资回收期因此缩短近 1.8 年，过去依赖容量补贴才能打平的区域现已可单靠峰谷套利覆盖资本开支，工程团队在选型时应优先核对电芯衰减曲线与变流器可用率口径，而非只比较初始单瓦报价。</p>
+    <p>根据 2026 年度公开电力系统成本报告对北美与欧洲 42 座投运项目的复核，四小时级储能成本下降的核心动因并非单纯电芯降价，而是 <mark>等效满充循环寿命由 4000 次抬升至 6500 次</mark> 与 <strong>项目融资利差收窄 140 个基点</strong> 的叠加结果<cite data-ref="1.1"></cite>。对新建电网侧储能项目而言，投资回收期因此缩短近 1.8 年，过去依赖容量补贴才能打平的区域现已可单靠峰谷套利覆盖资本开支，工程团队在选型时应优先核对电芯衰减曲线与变流器可用率口径，而非只比较初始单瓦报价，并把并网变压器、土地租赁与运维备件纳入同一张全周期账单核算。报告同时提示，不同气候区的温控能耗差异仍会使单度电全周期成本出现 8% 至 14% 的区间波动，因此在跨区域复用投资模型时必须按当地极端气温天数修正热管理功耗。</p>
     <table><thead><tr><th scope="col">指标</th><th scope="col">2023 基线</th><th scope="col">2026 实测</th></tr></thead><tbody><tr><td>四小时 LCOS（USD/MWh）</td><td>152</td><td>90</td></tr><tr><td>平均日循环利用率</td><td>0.64</td><td>0.89</td></tr></tbody></table>
   </section>
   <section>
     <h2>跨省现货市场切入 15 分钟实时出清周期</h2>
-    <p>同期发布的电网调峰实测数据附录显示，新调度协议允许跨省现货市场以 <u>15 分钟粒度</u> 与 <span class="hz-wavy">实时滚动出清</span> 完成结算，取代原有的小时级静态申报机制<cite data-ref="1.2"></cite>。这一机制变化显著放大了新能源出力骤降窗口内的短时价格信号，对配备快速自动响应控制器的电池储能与虚拟电厂尤为有利；但对于缺乏高频预测与毫秒级通信链路的旧电站，偏差考核罚金风险同步抬升，调度软件接口与预测模型刷新频率都需要提前升级。</p>
+    <p>同期发布的电网调峰实测数据附录显示，新调度协议允许跨省现货市场以 <u>15 分钟粒度</u> 与 <span class="hz-wavy">实时滚动出清</span> 完成结算，取代原有的小时级静态申报机制<cite data-ref="1.2"></cite>。这一机制变化显著放大了新能源出力骤降窗口内的短时价格信号，对配备快速自动响应控制器的电池储能与虚拟电厂尤为有利；但对于缺乏高频预测与毫秒级通信链路的旧电站，偏差考核罚金风险同步抬升，调度软件接口、电价预测模型刷新频率以及自动报价风控阈值都需要提前完成升级与压测。首批试运行省份的结算账本显示，具备分钟级滚动预测能力的场站单月现货套利收益高出传统人工申报场站近 22%，且在晚高峰负荷爬坡段几乎未再触发考核扣款。</p>
+  </section>
+  <section>
+    <h2>构网型逆变器成为高比例新能源并网的新门槛</h2>
+    <p>多个区域电网运营商在新版并网导则中明确要求，百兆瓦级新建储能电站须具备构网型（Grid-Forming）惯量支撑能力，能够在电网频率突变时于 20 毫秒内自主注入有功功率，而不再仅被动跟随电网相位运行<cite data-ref="1.2"></cite>。这一硬性变更使具备构网软件栈与高过载裕度功率模块的逆变器厂商报价坚挺，也让电站集成商在立项阶段就必须把硬件过流冗余、黑启动验收测试周期与本地控制器固件升级路径纳入招标评估，避免投运前因并网验收不通过而拖期数月。从实测验收案例看，前期为功率器件预留 1.5 倍短时过载能力的场站一次性通过率明显更高，后期改造成本反而低于压缩初期设备采购价的方案。</p>
+  </section>
+  <section>
+    <h2>参考类校准法进入大型基础设施排期审查</h2>
+    <p>最新决策校准综述对 120 项能源与算力基建交付复盘表明，仅靠底层工时清单自下而上汇总的排期平均低估实际工期 38%，而先按同类并网与审批项目历史耗时定锚、再按新增外部依赖做局部微调的团队，交付偏差可压缩至一成以内<cite data-ref="2.1"></cite>。对负责跨部门基础设施落地的工程负责人而言，在立项评审阶段直接附上近三期同类项目的实际审批、采购与联调天数分布，比反复细化单人编码工时表更能有效防止上线承诺失真与资源错配。实务推进中，不少团队还会在评审单里单列环评、并网审批与关键设备交期三项外部阻塞项，一旦任一外部节点落后基线即自动触发里程碑重估。</p>
   </section>
 </article>`,
     'utf8',
@@ -661,8 +669,8 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.deepEqual(cleanRes.json.qaAudit.blocking, []);
   assert.deepEqual(cleanRes.json.qaAudit.warnings, []);
   assert.equal(cleanRes.json.qaAudit.metrics.slot, 'news');
-  assert.ok(cleanRes.json.qaAudit.metrics.bodyChars >= 500);
-  assert.equal(cleanRes.json.qaAudit.metrics.sectionCount, 2);
+  assert.ok(cleanRes.json.qaAudit.metrics.bodyChars >= 1400);
+  assert.equal(cleanRes.json.qaAudit.metrics.sectionCount, 4);
   assert.ok(cleanRes.json.qaAudit.metrics.avgSectionChars >= 180);
   assert.equal(cleanRes.json.qaAudit.metrics.imageCount, 1);
   assert.equal(cleanRes.json.qaAudit.metrics.hasHero, true);
@@ -670,7 +678,7 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.equal(cleanRes.json.qaAudit.metrics.inlineEmphasisCount, 4);
   assert.ok(cleanRes.json.qaAudit.metrics.budgetPct > 0);
 
-  // 2) Blocking violations: scaffolding + SEP name-drop + Chinese AI clichés + hype + 1-section news + ERR_BODY_TOO_THIN
+  // 2) Blocking violations: scaffolding + SEP name-drop + Chinese AI clichés + hype + 1-section news + ERR_NEWS_TOO_FEW_ITEMS + ERR_BODY_TOO_THIN
   const dirtySrc = join(noteDir, 'drafts', 'dirty.src.html');
   const dirtyOutDefault = join(noteDir, 'issues', 'dirty-default.html');
   const dirtyOutStrict = join(noteDir, 'issues', 'dirty-strict.html');
@@ -701,7 +709,7 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.equal(defaultRes.status, 0);
   assert.equal(defaultRes.json.ok, true);
   assert.equal(defaultRes.json.qaAudit.passed, false);
-  assert.ok(defaultRes.json.qaAudit.blocking.length >= 8);
+  assert.ok(defaultRes.json.qaAudit.blocking.length >= 9);
   await access(dirtyOutDefault);
 
   // --strict rejects with ERR_QA_BLOCKED and does NOT write --out
@@ -725,10 +733,11 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('斯坦福哲学百科')));
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('震惊')));
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('section')));
+  assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('ERR_NEWS_TOO_FEW_ITEMS')));
   assert.ok(strictRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
   await assert.rejects(access(dirtyOutStrict));
 
-  // 3) Advisory warnings (0 images + dense numeric paragraph + nested output path) pass even under --strict when body is substantial
+  // 3) ERR_NEWS_TOO_FEW_ITEMS: 2-section substantial news blocked WITHOUT quietDayReason, allowed WITH quietDayReason (+ 3 advisory warnings preserved)
   const warnSrc = join(noteDir, 'drafts', 'warn.src.html');
   const warnNestedOut = join(noteDir, 'issues', '2026-12-23', 'news.html');
   await writeFile(
@@ -747,11 +756,37 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
 </article>`,
     'utf8',
   );
-  const warnRes = runRender([
+  // 3a) Without quietDayReason -> blocked by ERR_NEWS_TOO_FEW_ITEMS
+  const tooFewRes = runRender([
     '--src',
     warnSrc,
     '--meta',
     newsMetaPath,
+    '--out',
+    join(noteDir, 'issues', 'too-few.html'),
+    '--note-dir',
+    noteDir,
+    '--strict',
+  ]);
+  assert.equal(tooFewRes.status, 1);
+  assert.equal(tooFewRes.json.code, 'ERR_QA_BLOCKED');
+  assert.ok(tooFewRes.json.qaAudit.blocking.some((b) => b.includes('ERR_NEWS_TOO_FEW_ITEMS')));
+
+  // 3b) With meta.quietDayReason -> passes --strict cleanly while still emitting the 3 advisory warnings
+  const quietNewsMetaPath = join(noteDir, 'drafts', 'quiet-news.meta.json');
+  await writeFile(
+    quietNewsMetaPath,
+    JSON.stringify({
+      ...buildMeta('zh-CN', 'news'),
+      quietDayReason: '节假日窗口仅有 2 项独立高价值一手发布。',
+    }),
+    'utf8',
+  );
+  const warnRes = runRender([
+    '--src',
+    warnSrc,
+    '--meta',
+    quietNewsMetaPath,
     '--out',
     warnNestedOut,
     '--note-dir',
@@ -766,32 +801,34 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.ok(warnRes.json.qaAudit.warnings.some((w) => w.includes('nested')));
 
   // 4) Dedicated ERR_BODY_TOO_THIN negative & positive matrix across zh-CN / en and news / method
-  const thinNews3Zh = join(noteDir, 'drafts', 'thin-news3-zh.src.html');
+  const thinNews4Zh = join(noteDir, 'drafts', 'thin-news4-zh.src.html');
   await writeFile(
-    thinNews3Zh,
+    thinNews4Zh,
     `<article data-register="brief">
-  <h1>简短三节新闻测试</h1>
-  <p>导语很短<cite data-ref="1.1"></cite>。</p>
-  <section><h2>第一条</h2><p>只有一句简短摘要<cite data-ref="1.1"></cite>。</p></section>
-  <section><h2>第二条</h2><p>也只有一句简短摘要<cite data-ref="1.2"></cite>。</p></section>
-  <section><h2>第三条</h2><p>第三条同样过于单薄<cite data-ref="2.1"></cite>。</p></section>
+  <h1>四节但总字数不足 1400 字的新闻测试</h1>
+  <p>导语简要概述四项变化，但每节内容略薄，不足以达到四条以上 1400 字的确定性正文底线要求<cite data-ref="1.1"></cite>。</p>
+  <section><h2>第一条变化</h2><p>${'这是一段约两百字的单节内容用于测试四节新闻总字数不足一千四百字时会被阻断。'.repeat(5)}<cite data-ref="1.1"></cite></p></section>
+  <section><h2>第二条变化</h2><p>${'这是一段约两百字的单节内容用于测试四节新闻总字数不足一千四百字时会被阻断。'.repeat(5)}<cite data-ref="1.2"></cite></p></section>
+  <section><h2>第三条变化</h2><p>${'这是一段约两百字的单节内容用于测试四节新闻总字数不足一千四百字时会被阻断。'.repeat(5)}<cite data-ref="2.1"></cite></p></section>
+  <section><h2>第四条变化</h2><p>${'这是一段约两百字的单节内容用于测试四节新闻总字数不足一千四百字时会被阻断。'.repeat(5)}<cite data-ref="1.1"></cite></p></section>
 </article>`,
     'utf8',
   );
-  const thinNews3Res = runRender([
+  const thinNews4Res = runRender([
     '--src',
-    thinNews3Zh,
+    thinNews4Zh,
     '--meta',
     newsMetaPath,
     '--out',
-    join(noteDir, 'issues', 'thin-news3-zh.html'),
+    join(noteDir, 'issues', 'thin-news4-zh.html'),
     '--note-dir',
     noteDir,
     '--strict',
   ]);
-  assert.equal(thinNews3Res.status, 1);
-  assert.equal(thinNews3Res.json.code, 'ERR_QA_BLOCKED');
-  assert.ok(thinNews3Res.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+  assert.equal(thinNews4Res.status, 1);
+  assert.equal(thinNews4Res.json.code, 'ERR_QA_BLOCKED');
+  assert.ok(thinNews4Res.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+  assert.ok(!thinNews4Res.json.qaAudit.blocking.some((b) => b.includes('ERR_NEWS_TOO_FEW_ITEMS')));
 
   const zhMethodMeta = join(noteDir, 'drafts', 'method-zh.meta.json');
   const enMethodMeta = join(noteDir, 'drafts', 'method-en.meta.json');
@@ -800,11 +837,11 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   await writeFile(enMethodMeta, JSON.stringify(buildMeta('en', 'method')), 'utf8');
   await writeFile(enNewsMeta, JSON.stringify(buildMeta('en', 'news')), 'utf8');
 
-  // Thin zh-CN method (< 900 chars) blocked
+  // Thin zh-CN method (< 1000 chars) blocked (verify 950-char fixture now triggers ERR_BODY_TOO_THIN)
   const thinMethodZh = join(noteDir, 'drafts', 'thin-method-zh.src.html');
   await writeFile(
     thinMethodZh,
-    `<article data-register="method"><h1>偏薄洞见</h1><p>简短导语<cite data-ref="1.1"></cite>。</p><section><h2>一节</h2><p>${'这是偏短的深度洞见测试段落，用来触发最小篇幅门禁校验。'.repeat(12)}</p></section></article>`,
+    `<article data-register="method"><h1>偏薄洞见测试标题</h1><p>简短导语<cite data-ref="1.1"></cite>。</p><section><h2>一节</h2><p>${'这是偏短的深度洞见测试段落，用来触发最小一千字篇幅门禁。'.repeat(30)}</p></section></article>`,
     'utf8',
   );
   const thinMethodZhRes = runRender([
@@ -821,7 +858,7 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   assert.equal(thinMethodZhRes.status, 1);
   assert.ok(thinMethodZhRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
 
-  // Thin en method (< 1500 chars) & thin en 3-section news (< 1200 chars) blocked
+  // Thin en method (< 1500 chars) & thin en 3-section news (< 1200 chars + < 4 items) blocked
   const thinMethodEn = join(noteDir, 'drafts', 'thin-method-en.src.html');
   await writeFile(
     thinMethodEn,
@@ -861,8 +898,9 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   ]);
   assert.equal(thinNewsEnRes.status, 1);
   assert.ok(thinNewsEnRes.json.qaAudit.blocking.some((b) => b.includes('ERR_BODY_TOO_THIN')));
+  assert.ok(thinNewsEnRes.json.qaAudit.blocking.some((b) => b.includes('ERR_NEWS_TOO_FEW_ITEMS')));
 
-  // Substantial zh-CN method (>= 900 chars) passes --strict cleanly
+  // Substantial zh-CN method (>= 1000 chars) passes --strict cleanly
   const richMethodZh = join(noteDir, 'drafts', 'rich-method-zh.src.html');
   await writeFile(
     richMethodZh,
@@ -894,6 +932,6 @@ test('render-html returns deterministic qaAudit metrics, blocks violations under
   ]);
   assert.equal(richMethodZhRes.status, 0, JSON.stringify(richMethodZhRes.json));
   assert.equal(richMethodZhRes.json.qaAudit.passed, true);
-  assert.ok(richMethodZhRes.json.qaAudit.metrics.bodyChars >= 900);
+  assert.ok(richMethodZhRes.json.qaAudit.metrics.bodyChars >= 1000);
   assert.equal(richMethodZhRes.json.qaAudit.metrics.tableCount, 1);
 });

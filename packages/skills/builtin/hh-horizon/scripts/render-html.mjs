@@ -838,6 +838,13 @@ function validateMeta(meta) {
   if (meta.slot !== 'news' && meta.slot !== 'method') {
     throw new RenderError('ERR_INVALID_META', 'meta.slot', 'meta.slot must be "news" or "method".');
   }
+  if (meta.quietDayReason !== undefined && typeof meta.quietDayReason !== 'string') {
+    throw new RenderError(
+      'ERR_INVALID_META',
+      'meta.quietDayReason',
+      'meta.quietDayReason must be a string when provided.',
+    );
+  }
   if (!Array.isArray(meta.items)) {
     throw new RenderError('ERR_INVALID_META', 'meta.items', 'meta.items must be an array.');
   }
@@ -1589,29 +1596,42 @@ function runQaAudit({ article, meta, heroFigureNode, outPath, outputBytes }) {
     }
   }
 
-  // 4) Single-section news issue block
+  // 4) News minimum breadth gate (single-section block + ERR_NEWS_TOO_FEW_ITEMS unless quietDayReason)
+  const hasQuietDayReason =
+    typeof meta.quietDayReason === 'string' && meta.quietDayReason.trim().length > 0;
   if (meta.slot === 'news' && sectionCount < 2) {
     blocking.push(
       `News issue has only ${sectionCount} section(s); must include at least 2 independent events.`,
     );
   }
+  if (meta.slot === 'news' && sectionCount < 4 && !hasQuietDayReason) {
+    blocking.push(
+      `ERR_NEWS_TOO_FEW_ITEMS: news 仅包含 ${sectionCount} 条（常规活跃日建议 5–7 条，至少 4 条）；请从已抓取的 *.index.txt 补选高价值条目，若当日确无足够大事再在 meta.quietDayReason 说明原因。`,
+    );
+  }
 
   // 5) Deterministic body substance floor (ERR_BODY_TOO_THIN)
   if (meta.slot === 'news') {
-    const minMulti = isZh ? 800 : 1200;
-    const minShort = isZh ? 500 : 700;
+    const minTotal =
+      sectionCount >= 4
+        ? isZh
+          ? 1400
+          : 2000
+        : sectionCount === 3
+          ? isZh
+            ? 800
+            : 1200
+          : isZh
+            ? 500
+            : 700;
     const minAvg = isZh ? 180 : 280;
-    if (
-      (sectionCount >= 3 && bodyChars < minMulti) ||
-      (sectionCount <= 2 && bodyChars < minShort) ||
-      (sectionCount >= 2 && avgSectionChars < minAvg)
-    ) {
+    if (bodyChars < minTotal || (sectionCount >= 2 && avgSectionChars < minAvg)) {
       blocking.push(
-        `ERR_BODY_TOO_THIN: News body is too thin (bodyChars=${bodyChars}, sectionCount=${sectionCount}, avgSectionChars=${avgSectionChars}; thresholds: >=${sectionCount >= 3 ? minMulti : minShort} chars and avgSectionChars>=${minAvg}). Expand concrete mechanism, primary benchmarks/numbers (or a comparison <table>), and engineering/product impact from the fetched primary sources.`,
+        `ERR_BODY_TOO_THIN: News body is too thin (bodyChars=${bodyChars}, sectionCount=${sectionCount}, avgSectionChars=${avgSectionChars}; thresholds: >=${minTotal} chars and avgSectionChars>=${minAvg}). Expand concrete mechanism, primary benchmarks/numbers (or a comparison <table>), and engineering/product impact from the fetched primary sources.`,
       );
     }
   } else if (meta.slot === 'method') {
-    const minMethod = isZh ? 900 : 1500;
+    const minMethod = isZh ? 1000 : 1500;
     if (bodyChars < minMethod) {
       blocking.push(
         `ERR_BODY_TOO_THIN: Deep-insight body is too thin (bodyChars=${bodyChars}; minimum ${minMethod} chars). Expand the concrete scenario, mechanism/tradeoffs, actionable guidance, and add an inline <svg> diagram or comparison <table>.`,
@@ -1717,7 +1737,7 @@ Allowed .src.html Skeleton:
   </article>
   Allowed tags: h2,h3,p,strong,em,mark,u,span(class="hz-wavy"),code,ul,ol,li,blockquote,figure,figcaption,table,thead,tbody,tr,th,td,cite,img,svg(static). No <script>, <a>, comments, or external src/href.
 
-Minimal meta.json:
+Minimal meta.json (add optional "quietDayReason":"..." only if a quiet day genuinely has < 4 news items):
   {"lang":"zh-CN","issueId":"2026-12-23","slot":"news","title":"...","publishedDate":"2026-12-23","readingMinutes":4,"items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"title":"...","url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
 
 Output JSON (stdout):

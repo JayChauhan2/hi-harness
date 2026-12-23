@@ -148,10 +148,22 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /严禁发「尚未交付」通知/);
   assert.match(doc.content, /严禁读取.*playbooks\/first-run\.md/);
   assert.match(doc.content, /messages\.md/);
+  assert.match(doc.content, /降低认知负荷/);
+  assert.match(doc.content, /严禁谜语式、悬念式、卖关子标题/);
+  assert.match(doc.content, /取消一切强制类比\/生活比喻/);
+  assert.match(doc.content, /结论先行（BLUF）/);
+  assert.match(doc.content, /严禁凭空编假设场景/);
+  assert.match(doc.content, /严禁复读宿主系统运行规则/);
   assert.match(doc.content, /Step 2A · 广域热榜粗筛（Broad Radar）/);
   assert.match(doc.content, /Step 2B · 垂域专项深挖（Vertical User-Relevant Hunt）/);
-  assert.match(doc.content, /--limit 20/);
+  assert.match(doc.content, /--limit 50/);
+  assert.match(doc.content, /feeds\.index\.txt/);
+  assert.match(doc.content, /严禁用 `head -c` 截断原始 `feeds\.json`/);
+  assert.match(doc.content, /核对全部已抓取的 `articles\.json` 与 `<D>\/articles\/` 目录/);
   assert.match(doc.content, /api\/v1\/agent\/daily/);
+  assert.match(doc.content, /5–7 条/);
+  assert.match(doc.content, /meta\.quietDayReason/);
+  assert.match(doc.content, /ERR_NEWS_TOO_FEW_ITEMS/);
   assert.match(doc.content, /300–450 字/);
   assert.match(doc.content, /150–250 字/);
   assert.match(doc.content, /≥ 1,400 字/);
@@ -172,7 +184,6 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /最多 3 张/);
   assert.match(doc.content, /<table>/);
   assert.match(doc.content, /920 KiB/);
-  assert.match(doc.content, /在什么条件下不再成立/);
   assert.doesNotMatch(doc.content, /`类比失效边界`/);
   assert.match(doc.content, /当前暂不调用 `invoke_subagent`/);
   assert.match(doc.content, /180s 空闲超时/);
@@ -191,6 +202,12 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   );
   assert.match(deepInsightMd, /与 `news` 彻底解耦/);
   assert.match(deepInsightMd, /单点打穿/);
+  assert.match(deepInsightMd, /结论先行（BLUF）/);
+  assert.match(deepInsightMd, /严禁凭空编造假想场景/);
+  assert.match(deepInsightMd, /硬禁复读宿主系统运行规则/);
+  assert.match(deepInsightMd, /Dwarkesh Podcast/);
+  assert.match(deepInsightMd, /严禁谜语式、悬念式、卖关子标题/);
+  assert.match(deepInsightMd, /不硬凑比喻/);
   assert.match(deepInsightMd, /1,200–1,800 字/);
   assert.match(deepInsightMd, /至少包含 \*\*1 幅清晰纯静态内联 `<svg>`/);
   assert.match(deepInsightMd, /自然口径而非律师免责/);
@@ -250,8 +267,11 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(layoutMd, /<table>/);
   assert.match(
     layoutMd,
-    /2–8 条，软上限配比 `≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/,
+    /2–8 条软上限配比 `≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/,
   );
+  assert.match(layoutMd, /严禁谜语式\/悬念式标题/);
+  assert.match(layoutMd, /绝不硬凑比喻/);
+  assert.match(layoutMd, /meta\.quietDayReason/);
   assert.match(layoutMd, /严格按「影响力 \+ 对用户的价值」从高到低排序/);
   assert.match(layoutMd, /`5\+2\+1`、`粗范围`、`细分槽位`、`随机配额`/);
   assert.match(layoutMd, /每条最多 3 张高价值原文图/);
@@ -286,7 +306,14 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /获取方式优先级/);
   assert.match(sourcesMd, /广域热榜（Broad Radar）/);
   assert.match(sourcesMd, /垂域一手（Vertical Primary）/);
-  assert.match(sourcesMd, /--limit 20/);
+  assert.match(sourcesMd, /深度洞见实证源池（播客逐字稿 \/ 一线实践复盘 \/ 深度长文）/);
+  assert.match(sourcesMd, /dwarkesh\.com\/feed/);
+  assert.match(sourcesMd, /latent\.space\/feed/);
+  assert.match(sourcesMd, /eugeneyan\.com\/rss/);
+  assert.match(sourcesMd, /hamel\.dev\/index\.xml/);
+  assert.match(sourcesMd, /podcast transcript OR postmortem OR lessons learned/);
+  assert.match(sourcesMd, /--limit 50/);
+  assert.match(sourcesMd, /\.index\.txt/);
   assert.match(sourcesMd, /fetch-feed\.mjs/);
   assert.match(sourcesMd, /--save-raw/);
   assert.match(sourcesMd, /ERR_NOT_A_FEED/);
@@ -407,6 +434,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /先遮附件盲测 `card\.json`/);
   assert.match(qaMd, /暂不调用 `invoke_subagent`/);
   assert.match(qaMd, /180s `runtime_timeout`/);
+  assert.match(qaMd, /ERR_NEWS_TOO_FEW_ITEMS/);
   assert.match(qaMd, /ERR_BODY_TOO_THIN/);
   assert.match(qaMd, /严禁 `read_file` 读取 400KB\+ 已编译 Base64 `\.html` 成品/);
   assert.doesNotMatch(qaMd, /优先独立异步 subagent/);
@@ -415,14 +443,15 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   }
   assert.match(qaMd, /cold_start_insufficient_user_context/);
   assert.match(qaMd, /禁每段末尾贴免责套话/);
-  assert.match(qaMd, /2A 广域热榜 \+ 2B 垂域深挖/);
+  assert.match(qaMd, /2A 广域热榜.*2B 垂域深挖/);
   assert.match(qaMd, /≥2 类独立信源交叉印证/);
   assert.match(qaMd, /单源厂商 PR/);
   assert.match(qaMd, /单一 changelog 拆段凑数/);
   assert.match(qaMd, /ledger\.mjs lookup/);
   assert.match(qaMd, /priorId/);
   assert.match(qaMd, /delta/);
-  assert.match(qaMd, /4–6 条/);
+  assert.match(qaMd, /5–7 条/);
+  assert.match(qaMd, /meta\.quietDayReason/);
   assert.match(qaMd, /300–450 字/);
   assert.match(qaMd, /150–250 字/);
   assert.match(qaMd, /≥1,400 字/);
@@ -430,11 +459,16 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /`≤5` 大行业 \+ `≤2` 细分 \+ `≤1` 跨界/);
   assert.match(qaMd, /按「影响力 \+ 用户价值」降序/);
   assert.match(qaMd, /ZPD/);
+  assert.match(qaMd, /严禁凭空编假设场景/);
+  assert.match(qaMd, /严禁复读宿主系统运行规则/);
+  assert.match(qaMd, /结论先行/);
+  assert.match(qaMd, /严禁谜语式\/悬念式标题/);
+  assert.match(qaMd, /无硬凑或易误导的比喻/);
   assert.match(qaMd, /双向钢人/);
   assert.match(qaMd, /单点打穿/);
   assert.match(qaMd, /视觉前置/);
   assert.match(qaMd, /ADHD/);
-  assert.match(qaMd, /≥4 对比数字必用图或 `<table>`/);
+  assert.match(qaMd, /对比 `≥2` 方案\/指标必用 `<table>` 或原文图/);
   assert.match(qaMd, /去 AI 味/);
   assert.match(qaMd, /hh-horizon:<I>:news/);
   assert.match(qaMd, /禁要求主聊发「产物卡」\/`type: "artifacts"`/);

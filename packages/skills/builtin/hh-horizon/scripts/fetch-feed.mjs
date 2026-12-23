@@ -12,8 +12,8 @@ const MAX_REDIRECT_HOPS = 3;
 const MAX_BATCH_URLS = 12;
 const DEFAULT_BATCH_CONCURRENCY = 6;
 const MAX_BATCH_STDOUT_BYTES = 35_000;
-const DEFAULT_LIMIT = 10;
-const MAX_LIMIT = 30;
+const DEFAULT_LIMIT = 30;
+const MAX_LIMIT = 50;
 const MAX_SUMMARY_CHARS = 200;
 
 const TRACKING_QUERY_KEYS = new Set([
@@ -73,18 +73,19 @@ Flags:
   --dir <goalDir>         Goal workspace directory (default: cwd).
   --save-raw <rel-path>   Single mode: Atomically save raw XML/JSON inside --dir.
   --save-dir <rel-dir>    Batch mode: Save raw feeds as <rel-dir>/<idx>-<host-slug>.raw inside --dir.
-  --out <rel-file>        Batch mode: Write full merged JSON to file and print compact summary to stdout.
-  --limit <1..30>         Max items returned per feed (default: 10).
+  --out <rel-file>        Write full JSON to file, also write sibling <out>.index.txt compact digest, print summary to stdout.
+  --index-out <rel-file>  Optional. Custom relative path for compact 1-line-per-item digest (default: <out>.index.txt).
+  --limit <1..50>         Max items returned per feed (default: 30; pass 50 for full broad aggregators like AIHOT).
   --since-hours <num>     Optional. Keep items published within last N hours (unknown dates kept as null).
   --now <ISO>             Optional. Reference timestamp for --since-hours (default: current time).
   --help, -h              Print this help and exit 0.
 
 Output JSON:
   Single: {"ok":true,"format":"rss2|atom|json|hf-daily-papers","feedTitle":"...","sourceUrl":"...","rawPath":"...|null","totalParsed":20,"count":10,"items":[...]}
-  Batch:  {"ok":true,"mode":"batch","requested":3,"succeeded":3,"failed":0,"feeds":[...],"items":[{"sourceFeed":"...","seenInFeeds":["..."],...}]}
+  Batch (--out): {"ok":true,"mode":"batch","out":"...json","indexOut":"...index.txt","requested":3,"succeeded":3,"failed":0,"totalItems":80,"corroboratedCount":4,"feeds":[...]} (items include seenInFeeds[])
 
-Batch Example:
-  node fetch-feed.mjs --url "https://aihot.news/feed.xml" --url "https://openai.com/news/rss.xml" --url "https://huggingface.co/api/daily_papers" --issue-id 2026-12-23 --dir . --limit 10 --since-hours 72
+Batch Example (read feeds.index.txt in 1 shot — never slice feeds.json with head -c):
+  node fetch-feed.mjs --url "https://aihot.news/feed.xml" --url "https://hnrss.org/frontpage" --url "https://huggingface.co/api/daily_papers" --issue-id 2026-12-23 --dir . --limit 50 --since-hours 72 --out note/drafts/2026-12-23/feeds.json
 
 Guardrails:
   - Fails fast on T2 internalStart lock (ERR_EXTERNAL_LOCKED_AFTER_T2), local/loopback/metadata URLs, redirects > 3, > 5 MiB, or 12s timeout.
@@ -907,6 +908,91 @@ function trimText(str, maxChars) {
   return `${str.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;
 }
 
+function deriveSiblingIndexRelPath(outRel) {
+  const clean = outRel.replace(/\/+$/, '');
+  const ext = path.extname(clean);
+  if (ext) {
+    return `${clean.slice(0, clean.length - ext.length)}.index.txt`;
+  }
+  return `${clean}.index.txt`;
+}
+
+function shortDateTag(iso) {
+  if (typeof iso !== 'string' || iso.length < 10) return '--';
+  const m = /^\d{4}-(\d{2}-\d{2})/.exec(iso);
+  return m ? m[1] : '--';
+}
+
+function trimTitleForIndex(raw, maxUnits = 62) {
+  const clean = String(raw || '')
+    .replace(/\s+/g, ' ')
+    .trim();
+  let units = 0;
+  let out = '';
+  for (const ch of clean) {
+    const step = ch.charCodeAt(0) > 0x2e80 ? 1.6 : 1;
+    if (units + step > maxUnits) {
+      return `${out.trimEnd()}…`;
+    }
+    units += step;
+    out += ch;
+  }
+  return out;
+}
+
+export function formatCompactFeedIndex({ feeds, items }) {
+  const lines = [];
+  const corroborated = items.filter(
+    (it) => Array.isArray(it.seenInFeeds) && it.seenInFeeds.length >= 2,
+  );
+  if (corroborated.length > 0) {
+    lines.push(`## Corroborated Across Multiple Feeds (${corroborated.length} items)`);
+    corroborated.forEach((it, idx) => {
+      const date = shortDateTag(it.publishedAt);
+      const up = it.upvotes !== undefined ? ` [${it.upvotes}↑]` : '';
+      const title = trimTitleForIndex(it.title, 62);
+      const link = it.link || '';
+      lines.push(`${idx + 1}. [${date}]${up} (${it.seenInFeeds.join(' + ')}) ${title} | ${link}`);
+    });
+    lines.push('');
+  }
+
+  const byFeed = new Map();
+  for (const f of feeds) {
+    if (!f.ok) continue;
+    const label = f.feedTitle || hostSlugFromUrl(f.url);
+    if (!byFeed.has(label)) byFeed.set(label, []);
+  }
+  for (const it of items) {
+    const label = it.sourceFeed || 'Feed';
+    if (!byFeed.has(label)) byFeed.set(label, []);
+    byFeed.get(label).push(it);
+  }
+
+  for (const [label, feedItems] of byFeed.entries()) {
+    lines.push(`## ${label} (${feedItems.length} items)`);
+    feedItems.forEach((it, idx) => {
+      const date = shortDateTag(it.publishedAt);
+      const up = it.upvotes !== undefined ? ` [${it.upvotes}↑]` : '';
+      const title = trimTitleForIndex(it.title, 62);
+      const link = it.link || '';
+      lines.push(`${idx + 1}. [${date}]${up} ${title} | ${link}`);
+    });
+    lines.push('');
+  }
+
+  const failedFeeds = feeds.filter((f) => !f.ok);
+  if (failedFeeds.length > 0) {
+    lines.push(`## Failed Feeds (${failedFeeds.length})`);
+    for (const f of failedFeeds) {
+      lines.push(`- ${f.url} | ${f.code}: ${trimText(f.reason || '', 100)}`);
+    }
+    lines.push('');
+  }
+
+  return `${lines.join('\n').trimEnd()}\n`;
+}
+
 function fitBatchResultToBudget(result, maxBytes = MAX_BATCH_STDOUT_BYTES) {
   if (Buffer.byteLength(JSON.stringify(result), 'utf8') <= maxBytes) return result;
   const shortened = {
@@ -936,6 +1022,7 @@ export async function fetchFeedBatch(options) {
     issueId = null,
     saveDir = null,
     out = null,
+    indexOut = null,
     limit = DEFAULT_LIMIT,
     sinceHours = null,
     now = null,
@@ -969,6 +1056,11 @@ export async function fetchFeedBatch(options) {
   // 2. Validate optional output paths up front
   const saveDirInfo = saveDir ? await validateSaveRelPath(goalDir, saveDir, false) : null;
   const outFileInfo = out ? await validateSaveRelPath(goalDir, out, true) : null;
+  const resolvedIndexRel =
+    indexOut ?? (outFileInfo ? deriveSiblingIndexRelPath(outFileInfo.relPath) : null);
+  const indexFileInfo = resolvedIndexRel
+    ? await validateSaveRelPath(goalDir, resolvedIndexRel, true)
+    : null;
 
   // 3. Fetch all feeds concurrently (bounded concurrency 6, partial-failure tolerant)
   const feedResults = await runWithConcurrency(urls, concurrency, async (url, idx) => {
@@ -1060,6 +1152,11 @@ export async function fetchFeedBatch(options) {
     items: mergedItems,
   };
 
+  if (indexFileInfo) {
+    const compactIndex = formatCompactFeedIndex({ feeds, items: mergedItems });
+    await atomicWriteBytes(indexFileInfo.outPath, Buffer.from(compactIndex, 'utf8'));
+  }
+
   if (outFileInfo) {
     await atomicWriteBytes(
       outFileInfo.outPath,
@@ -1070,6 +1167,7 @@ export async function fetchFeedBatch(options) {
       ok: fullResult.ok,
       mode: 'batch',
       out: outFileInfo.relPath,
+      ...(indexFileInfo ? { indexOut: indexFileInfo.relPath } : {}),
       requested: fullResult.requested,
       succeeded,
       failed,
@@ -1079,7 +1177,8 @@ export async function fetchFeedBatch(options) {
     };
   }
 
-  return fitBatchResultToBudget(fullResult, MAX_BATCH_STDOUT_BYTES);
+  const budgeted = fitBatchResultToBudget(fullResult, MAX_BATCH_STDOUT_BYTES);
+  return indexFileInfo ? { ...budgeted, indexOut: indexFileInfo.relPath } : budgeted;
 }
 
 export async function fetchFeed(options) {
@@ -1211,13 +1310,14 @@ async function main() {
       );
     }
 
-    if (flags.urls.length > 1 || flags['save-dir'] || flags.out) {
+    if (flags.urls.length > 1 || flags['save-dir'] || flags.out || flags['index-out']) {
       const result = await fetchFeedBatch({
         urls: flags.urls,
         dir: flags.dir ?? process.cwd(),
         issueId: flags['issue-id'] ?? null,
         saveDir: flags['save-dir'] ?? null,
         out: flags.out ?? null,
+        indexOut: flags['index-out'] ?? null,
         limit: parseIntFlag(flags.limit, DEFAULT_LIMIT, 'limit'),
         sinceHours: parsePositiveNumFlag(flags['since-hours'], 'since-hours'),
         now: flags.now ?? null,

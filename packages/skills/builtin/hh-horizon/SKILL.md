@@ -18,7 +18,10 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 - **路径与变量约定**：`I` = 期号（周期 `<YYYY-MM-DD>`，按需专题 `<YYYY-MM-DD>-<slug>`），`D = note/drafts/<I>`，`S = <本技能绝对路径>/scripts`。**只写当前 Goal 目录 `note/`，绝不写 `<skill-root>`**；成品 HTML 必须为**扁平路径** `note/issues/<I>-news.html` 与 `note/issues/<I>-method.html`（严禁建 `<I>/news.html` 子目录，发布后不可移删）。
 - **脚本黑盒铁律**：对 5 个脚本（`ledger.mjs` / `fetch-feed.mjs` / `fetch-article.mjs` / `fetch-image.mjs` / `render-html.mjs`）仅运行 `--help` 查用法，**严禁 `read_file` 读取 `scripts/*.mjs` 源码**，**严禁自写 `node -e` / `python3` / `curl` 临时爬虫**，**工具失败绝不伪造完成**。
 - **三端零露馅铁律**：HTML 正文/小标题、动态卡片、`goals_notify` 与偏好确认文案，**严禁印出任何幕后词、百科名、填空标签或工程词**——包括「双向钢人 / 钢人论证 / 不立稻草人 / 与当日新闻解耦 / 最近发展区 / ZPD / 隐含假设 / 核心分歧变量 / 文末思考题 / ADHD / 认知破界 / 5+2+1 / 粗范围 / 细分槽位 / 随机配额 / 长期 Spec / Spec Diff / slot / method / T0-T2 / 账本台账 / 斯坦福哲学百科 / 斯坦福百科 / SEP / 哲学百科全书」及 `发生了什么：`、`改变哪个判断：`、`核验边界：`、`难懂概念讲透：`、`生活类比：`、`类比失效边界：`；聊偏好调整一律用自然人话（「你的长期偏好」「常看来源」「这几条调整」）。
-- **去 AI 味、反标题党与自然口径铁律**：禁中文 AI 套句（「……都在……，却很少……」「把……拆开看」「别问……，只看……」「问题往往不出在……，而出在……」「团队里几乎都会分成两派」「隐含了一个没说破的前提」「在当今时代」「值得注意的是」）与标题党词（「震惊」「炸裂」「屠榜」「开创历史」「彻底颠覆」）；测试口径在句中自然带出一次（如「据 vLLM 在 8×H100 上的自测」），**严禁每段末尾贴免责套话**（如「不能推广到其他机器 / 不代表所有任务 / 尚不能说明真实工作负载」）；单段 2–4 句，克制直白。
+- **平实直白、结论先行（BLUF）、绝不硬凑比喻、去 AI 味与自然口径铁律**：
+  - 读者背景尚未摸清时，默认采用**最简单、直接、无歧义的平实表达**，唯一目标是**降低认知负荷**。**标题直接陈述核心事实或核心论点**（例：「X 取消强制结构化输出保证：失败仍计费」「为什么长链路任务不能靠整轮重跑容错」），**严禁谜语式、悬念式、卖关子标题**。
+  - **取消一切强制类比/生活比喻**：比喻只为降低理解门槛；能平实讲清或需额外打补丁才不误导时**一律不用比喻**，优先用直白机制 + 具体数字 + 图/表。
+  - 禁中文 AI 套句（「……都在……，却很少……」「把……拆开看」「别问……，只看……」「问题往往不出在……，而出在……」「团队里几乎都会分成两派」「隐含了一个没说破的前提」「在当今时代」「值得注意的是」）与标题党词（「震惊」「炸裂」「屠榜」「开创历史」「彻底颠覆」）；测试口径在句中自然带出一次（如「据 vLLM 在 8×H100 上的自测」），**严禁每段末尾贴免责套话**（如「不能推广到其他机器 / 不代表所有任务 / 尚不能说明真实工作负载」）；单段 2–4 句，克制直白。
 
 ## Step 1 · 上下文控量、锁定交付计划（`<D>/plan.json`）与核对回执
 
@@ -43,16 +46,17 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 ## Step 2 · 广域热榜粗筛（2A）+ 垂域专项深挖（2B）
 
 1. 读取 [sources.md](sources.md)（及 `.append` 与 `note/sources.md`），遵循**广域粗筛 → 垂域深挖**两段式漏斗（全领域通用，以 `sources.md` 对应领域源池为准，**严禁凭记忆编 URL，严禁把 HTML 网页喂给 `fetch-feed.mjs`，严禁用 `webSearch` 替代 2A 批扫源**）：
-   - **Step 2A · 广域热榜粗筛（Broad Radar）**：先批跑该领域广域热榜/聚合/主流媒体摸清当天全行业主议程（例如 AI 域优先拉 `https://aihot.news/feed.xml` 并设 `--limit 20` 或经 `fetch-article.mjs` 读 `https://aihot.news/api/v1/agent/daily`，搭配 HN 与中文头部媒体；金融/工程/产品/科学等各取对应广域热榜源）：
+   - **Step 2A · 广域热榜粗筛（Broad Radar）**：批跑该领域广域热榜/聚合/主流媒体摸清全行业主议程（对富聚合源如 `https://aihot.news/feed.xml` 传 **`--limit 50`** 或经 `fetch-article.mjs` 读 `https://aihot.news/api/v1/agent/daily`，搭配 HN 与中文头部媒体；其他领域各取 `sources.md` 对应广域热榜源）：
      ```sh
-     node "<S>/fetch-feed.mjs" --dir . --issue-id "<I>" --url "<broad1>" --url "<broad2>" --url "<broad3>" --limit 20 --since-hours 72 --out "<D>/feeds.json"
+     node "<S>/fetch-feed.mjs" --dir . --issue-id "<I>" --url "<broad1>" --url "<broad2>" --url "<broad3>" --limit 50 --since-hours 72 --out "<D>/feeds.json"
      ```
-   - **Step 2B · 垂域专项深挖（Vertical User-Relevant Hunt）**：锚定用户角色、目标与 `preferences.md`，拉取垂域一手源（实验室官博、高票论文 Daily Papers、一线实践者、标准/财报等，合并入 `<D>/feeds.json` 或另存 `<D>/feeds-vertical.json`），并运行 **1–3 次聚焦 `webSearch`** 专挖用户细分场景，补捉广域热榜漏掉的高相关突破。
-2. 经 `ledger.mjs append` 记录 `coverage`（失败源从 `sources.md` 换原样 URL 补扫，绝不把抓源失败当“今天没新闻”）；全源同尺筛选：优先 `seenInFeeds` ≥2 类独立信源交叉印证（多家搬运同一厂商 PR 仍算 1 源），严拒软广与厂商自吹，**绝不盲从官博（「发一篇就看一个」）**，Daily Papers 仅收实质突破。
+     **直接读取生成的精简索引 `<D>/feeds.index.txt`**（1 行 1 条，4–6 KB 覆盖全部源与顶部多源交叉印证条目），**严禁用 `head -c` 截断原始 `feeds.json`**！
+   - **Step 2B · 垂域专项深挖（Vertical User-Relevant Hunt）**：锚定用户角色、目标与 `preferences.md`，批拉垂域一手源（实验室官博、高票论文 Daily Papers、一线实践者与 `sources.md`「深度洞见实证源池」的播客逐字稿/一线复盘，落盘 `<D>/feeds-vertical.json` 并读其 `.index.txt`），并运行 **1–3 次聚焦 `webSearch`** 专挖用户细分场景及 `method` 实证案例（如 `<领域> podcast transcript OR postmortem OR lessons learned`）。
+2. 经 `ledger.mjs append` 记录 `coverage`（失败源从 `sources.md` 换原样 URL 补扫）；全源同尺筛选：优先 `seenInFeeds` ≥2 类独立信源交叉印证（多家搬运同一厂商 PR 仍算 1 源），严拒软广与厂商自吹，**绝不盲从官博（「发一篇就看一个」）**，Daily Papers 仅收实质突破。
 
 ## Step 3 · 合并选题、一手深查、历史查重与 `N` 选材规则
 
-1. **合并去重 2A（大行业热点）+ 2B（用户垂域信号）**，按**影响力 × 对用户的价值**降序挑出 5–8 条最强候选真实 URL，批量深读一手原文（`fetch-article.mjs` 默认 7500 字保留跑分表、自动跟随 `aihot.news/items/*` 并提取真实配图；首轮不足可补第 2 批，总深读约 12–16 次；仅用定向 `webSearch` 补一手事实/交叉印证，单篇 `needsBrowser: true` 时可浏览器直读兜底或跳过，绝不阻塞其余候选）：
+1. **合并去重 2A（大行业热点）+ 2B（用户垂域信号）**，按**影响力 × 对用户的价值**降序挑出 6–8 条最强候选真实 URL 批量深读一手原文（`fetch-article.mjs` 默认 7500 字保留跑分表、自动跟随 `aihot.news/items/*` 并提取真实配图；首轮不足可补第 2 批，总深读约 12–16 次；跨批次汇总时**务必核对全部已抓取的 `articles.json` 与 `<D>/articles/` 目录**，不漏用已落盘的一手材料）：
    ```sh
    node "<S>/fetch-article.mjs" --dir . --issue-id "<I>" --url "<a1>" --url "<a2>" --url "<a3>" --url "<a4>" --url "<a5>" --save-dir "<D>/articles" --out "<D>/articles.json"
    ```
@@ -60,7 +64,7 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
    ```sh
    node "<S>/ledger.mjs" lookup --dir . --event-key "<key>" --url "<url>" --topic "<核心概念>"
    ```
-3. **单事件边界与 `N` 选材铁律**：单个产品的小版本更新日志（changelog）只算 **1 件事件**，严禁拆段凑数。按影响力 × 用户价值排定已核验去重独立合格数 `N` 并更新 `<D>/plan.json`：常规目标 **4–6 条**（活跃日目标 **5 条**，仅真冷清日 2–3 条）；**`N >= 5` → 必须选满 `min(N, 8)` 条**（软上限优先 `≤5` 大行业热点 + `≤2` 直接细分领域 + `≤1` 随机跨领域视野，**严禁核完 2 条就偷懒停手**）；`N < 2` 才省略 `news`（仍须继续完成 `method`）。
+3. **单事件边界与 `N` 选材铁律**：单个产品的小版本更新日志（changelog）只算 **1 件事件**，严禁拆段凑数。常规活跃日默认入选 **5–7 条**高信噪事件（**至少 4 条**，上限 8 条；软上限 `≤5` 大行业热点 + `≤2` 直接细分领域 + `≤1` 随机跨领域视野；**`N >= 5` → 必须选满 `min(N, 8)` 条，严禁核完 2 条就偷懒停手**）；仅当日确无足够大事才 `< 4` 条并在 `meta.quietDayReason` 说明原因，`N < 2` 才省略 `news`（绝不连带取消 `method`）。
 
 ## Step 4 · 批量抓图与封面（有可用图时必做，须在 T2 锁前）
 
@@ -84,15 +88,15 @@ description: 持续追踪多领域最新高价值资讯与深度洞见，输出�
 
 ## Step 5 · 深度起草、严格编译（`--strict`）、会话内快审与整期 `preflight`
 
-1. 按需读取 [playbooks/editorial-layout.md](playbooks/editorial-layout.md)（纯白 `#ffffff` 画布；≥4 组对比数字必用原文图或紧凑 `<table>`；克制用 `<strong>`/`<mark>`/`<u>`/`<span class="hz-wavy">` 标重点）；只要 `method` 在计划内，**必读** [playbooks/deep-insight.md](playbooks/deep-insight.md)。
-2. **篇幅深度与结构硬标准**：
-   - **`news`**：常规 4–6 条（总正文 **≥ 1,400 字**）；`#1–#3` 重点条每条 **300–450 字**（讲透底层机制、精确一手跑分或对比 `<table>`、对工程/产品决策的直接影响），`#4–#6`（及 `#7–#8`）每条 **150–250 字**；选 1 个难懂概念直白拆解并说清在什么条件下不再成立配 `<svg>`。
-   - **`method`**：与 `news` 解耦、单点打穿（≤1 个必要术语）、**1,200–1,800 字**，具象场景 + 架构/工作流取舍 + 至少 **1 幅清晰内联 `<svg>` 图解或决策 `<table>`**（视觉前置 `.hz-hero`），拆掉“两派吵架→隐含前提”模板、禁 SEP 点名。
-3. 写出 `<D>/<slot>.src.html`、`<D>/<slot>.meta.json` 与 `<D>/card.json`（每卡 `summary` 建议 30 字内、≤200 字，`content` ≤800 字），并对每栏执行严格编译（含 `ERR_BODY_TOO_THIN` 篇幅底线与去 AI 味/零露馅确定性审计）：
+1. 按需读取 [playbooks/editorial-layout.md](playbooks/editorial-layout.md)（纯白 `#ffffff` 画布；对比 `≥ 2` 个方案/指标必用原文图或紧凑 HTML `<table>`；克制用 `<strong>`/`<mark>`/`<u>`/`<span class="hz-wavy">` 标重点）；只要 `method` 在计划内，**必读** [playbooks/deep-insight.md](playbooks/deep-insight.md)。
+2. **篇幅深度与结构硬标准（平实直白、结论先行、不硬凑比喻）**：
+   - **`news`**：常规活跃日 **5–7 条**（至少 4 条，4 条以上总正文 **≥ 1,400 字**；不足 4 条须写 `meta.quietDayReason` 否则 `--strict` 报 `ERR_NEWS_TOO_FEW_ITEMS`）；`#1–#3` 每条 **300–450 字**（底层机制、精确跑分/对比 `<table>`、对工程/产品决策的直接影响），`#4–#7` 每条 **150–250 字**；遇到陌生概念直接大白话讲透（不强求比喻）。
+   - **`method`（实证立根、BLUF、禁空想与禁复读宿主）**：与 `news` 解耦；仅当对话存在**具体真实难题**时直接切入，否则**严禁凭空编假设场景（「假设一个…/想象你…」）说教**，也**严禁复读宿主系统运行规则（「请求已接受不等于已完成」「定时触发不等于已交付」）充当洞见**——必须立足实测抓回的真实外部播客逐字稿、一线复盘/Post-mortem 或实证长文；前 3 行直陈真实案例来源与锋利核心论点，单点打穿（≤1 新术语）、**1,200–1,800 字**（`--strict` 下限 ≥1,000 字），按「真实一手证据 → 向上提炼原则与决策 `<table>` 或架构 `<svg>`（视觉前置 `.hz-hero`）→ 可落地步骤 → 适用与不适用边界」展开，禁 SEP 点名。
+3. 写出 `<D>/<slot>.src.html`、`<D>/<slot>.meta.json` 与 `<D>/card.json`（每卡 `summary` 建议 30 字内、≤200 字，`content` ≤800 字），并对每栏执行严格编译（含 `ERR_NEWS_TOO_FEW_ITEMS`、`ERR_BODY_TOO_THIN` 与去 AI 味/零露馅确定性审计）：
    ```sh
    node "<S>/render-html.mjs" --src "<D>/<slot>.src.html" --meta "<D>/<slot>.meta.json" --out "note/issues/<I>-<slot>.html" --note-dir note --strict
    ```
-4. 读取 [playbooks/qa-review.md](playbooks/qa-review.md) 做会话内快审（**当前暂不调用 `invoke_subagent`**，规避 180s 空闲超时；**严禁 `read_file` 读取编译后的 Base64 `*.html`**——仅查 `card.json`、`*.src.html`、`<D>/images.json` 与 `qaAudit`），修复任何阻断项（每栏最多返修 1 次，绝不事后把已计划的 `method` 改口称冷启动跳过），随后通过整期预检（必须 `"ok": true`）：
+4. 读取 [playbooks/qa-review.md](playbooks/qa-review.md) 做会话内快审（**当前暂不调用 `invoke_subagent`**，规避 180s 空闲超时；**严禁 `read_file` 读取编译后的 Base64 `*.html`**——仅查 `card.json`、`*.src.html`、`<D>/images.json` 与 `qaAudit`），修复阻断项（每栏最多返修 1 次，绝不事后把已计划的 `method` 改口称冷启动跳过），再通过整期预检（必须 `"ok": true`）：
    ```sh
    node "<S>/ledger.mjs" preflight --dir . --issue-id "<I>"
    ```

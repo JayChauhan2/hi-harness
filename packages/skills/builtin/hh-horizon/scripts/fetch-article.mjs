@@ -650,6 +650,67 @@ function isJsonOrTemplateGarbageLine(line) {
   return false;
 }
 
+const NAV_TOKEN_RE =
+  /^(?:home|our work|work|research|notes|updates|blog|news|docs|documentation|pricing|login|log in|sign in|sign up|careers|jobs|donate|search|contact|about|about us|menu|products|company|team|community|resources|events|press|privacy|terms|faq|help|support|subscribe|newsletter|rss|首页|新闻|资讯|排行|评测|专栏|活动|关于|关于我们|登录|注册|下载|客户端|搜索|联系我们|加入我们)$/i;
+
+function isSubstantiveContentLine(line) {
+  if (!line) return false;
+  if (line.startsWith('| ')) return true;
+  if (line.startsWith('## ')) {
+    const heading = line.slice(3).trim();
+    return heading.length > 24 && !NAV_TOKEN_RE.test(heading);
+  }
+  if (!line.startsWith('- ') && line.length >= 45) return true;
+  return false;
+}
+
+function stripLeadingNavCluster(lines) {
+  let firstAnchorIdx = -1;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line) continue;
+    if (isSubstantiveContentLine(line)) {
+      firstAnchorIdx = i;
+      break;
+    }
+    if (line.startsWith('## ')) {
+      const heading = line.slice(3).trim();
+      if (!NAV_TOKEN_RE.test(heading)) {
+        let nextIdx = i + 1;
+        while (nextIdx < lines.length && !lines[nextIdx]) nextIdx += 1;
+        if (nextIdx < lines.length && isSubstantiveContentLine(lines[nextIdx])) {
+          firstAnchorIdx = i;
+          break;
+        }
+      }
+    }
+  }
+  if (firstAnchorIdx <= 0) return lines;
+
+  const prefixNonEmpty = lines.slice(0, firstAnchorIdx).filter(Boolean);
+  if (prefixNonEmpty.length < 3) return lines;
+
+  let shortCount = 0;
+  let bulletCount = 0;
+  let navTokenCount = 0;
+  for (const raw of prefixNonEmpty) {
+    const isBullet = raw.startsWith('- ');
+    const stripped = raw.replace(/^(?:-|##|•|\|)\s*/, '').trim();
+    if (stripped.length <= 24) shortCount += 1;
+    if (isBullet) bulletCount += 1;
+    if (NAV_TOKEN_RE.test(stripped)) navTokenCount += 1;
+  }
+
+  const allShort = shortCount === prefixNonEmpty.length;
+  const looksLikeNavCluster =
+    allShort &&
+    ((bulletCount >= 4 && bulletCount * 2 >= prefixNonEmpty.length) ||
+      (navTokenCount >= 2 && (bulletCount >= 2 || prefixNonEmpty.length >= 3)));
+
+  if (!looksLikeNavCluster) return lines;
+  return lines.slice(firstAnchorIdx);
+}
+
 function htmlFragmentToText(fragment) {
   if (!fragment) return '';
   let s = fragment;
@@ -677,13 +738,14 @@ function htmlFragmentToText(fragment) {
   // Quote-aware strip of all remaining tags (prevents data-props="... &lt;|endoftext|> ..." leaks)
   s = stripHtmlTagsSafe(s);
   s = decodeEntities(s);
-  const lines = s
+  const rawLines = s
     .split(/\r?\n/)
     .map((line) => line.replace(/[ \t\f\v]+/g, ' ').trim())
     .filter((line) => !line || !isJsonOrTemplateGarbageLine(line));
+  const cleanedLines = stripLeadingNavCluster(rawLines);
   const compact = [];
   let emptyRun = 0;
-  for (const line of lines) {
+  for (const line of cleanedLines) {
     if (!line) {
       emptyRun += 1;
       if (emptyRun <= 1 && compact.length > 0) compact.push('');

@@ -58,6 +58,8 @@ test('all 5 hh-horizon scripts support --help / -h cleanly with exit code 0 and 
         '--save-raw',
         '--save-dir',
         '--out',
+        '--index-out',
+        '.index.txt',
         '--limit',
         '--since-hours',
         'HF Daily Papers',
@@ -562,21 +564,67 @@ test('fetchFeedBatch fetches concurrently, deduplicates canonical URLs with seen
   assert.equal(shared.imageHint, 'https://cdn.example.org/hero.jpg');
   assert.equal(shared.summary, 'Richer longer summary from Feed Beta');
 
-  // --out writes full merged JSON and prints compact summary with corroboratedCount
+  // --out writes full merged JSON + sibling .index.txt compact digest and prints compact summary with indexOut
   const outRes = await fetchFeedBatch({
     urls: ['https://alpha.example.org/rss.xml', 'https://beta.example.org/rss.xml'],
     dir,
     issueId: '2026-12-23',
     out: 'note/drafts/2026-12-23/merged-feeds.json',
-    limit: 10,
+    limit: 50,
     fetchImpl: async (u) =>
       u.includes('alpha.example.org') ? makeResponse(feed1) : makeResponse(feed2),
   });
   assert.equal(outRes.out, 'note/drafts/2026-12-23/merged-feeds.json');
+  assert.equal(outRes.indexOut, 'note/drafts/2026-12-23/merged-feeds.index.txt');
   assert.equal(outRes.totalItems, 2);
   assert.equal(outRes.corroboratedCount, 1);
   const written = JSON.parse(
     await readFile(join(dir, 'note/drafts/2026-12-23/merged-feeds.json'), 'utf8'),
   );
   assert.equal(written.items.length, 2);
+  const indexTxt = await readFile(
+    join(dir, 'note/drafts/2026-12-23/merged-feeds.index.txt'),
+    'utf8',
+  );
+  assert.match(indexTxt, /^## Corroborated Across Multiple Feeds \(1 items\)/);
+  assert.match(
+    indexTxt,
+    /\(Feed Alpha \+ Feed Beta\) Shared Breakthrough \| https:\/\/primary\.example\.org/,
+  );
+  assert.match(indexTxt, /## Feed Alpha \(2 items\)/);
+  assert.match(indexTxt, /\[12-23\] Unique Alpha Story \| https:\/\/alpha\.example\.org\/post-1/);
+
+  // Custom --index-out + 50-item HF Daily Papers limit support with [upvotes↑] tags
+  const fiftyPapers = JSON.stringify(
+    Array.from({ length: 50 }, (_, i) => ({
+      publishedAt: '2026-12-23T06:00:00.000Z',
+      paper: {
+        id: `2612.${String(10000 + i)}`,
+        title: `Benchmark Paper #${i + 1}`,
+        summary: 'Summary',
+        upvotes: 100 - i,
+      },
+    })),
+  );
+  const customIdxRes = await fetchFeedBatch({
+    urls: ['https://huggingface.co/api/daily_papers'],
+    dir,
+    issueId: '2026-12-23',
+    out: 'note/drafts/2026-12-23/hf.json',
+    indexOut: 'note/drafts/2026-12-23/custom-hf.index.txt',
+    limit: 50,
+    fetchImpl: async () => makeResponse(fiftyPapers, 200, { 'content-type': 'application/json' }),
+  });
+  assert.equal(customIdxRes.totalItems, 50);
+  assert.equal(customIdxRes.indexOut, 'note/drafts/2026-12-23/custom-hf.index.txt');
+  const hfIdx = await readFile(join(dir, 'note/drafts/2026-12-23/custom-hf.index.txt'), 'utf8');
+  assert.match(hfIdx, /## Hugging Face Daily Papers \(50 items\)/);
+  assert.match(
+    hfIdx,
+    /1\. \[12-23\] \[100↑\] Benchmark Paper #1 \| https:\/\/huggingface\.co\/papers\/2612\.10000/,
+  );
+  assert.match(
+    hfIdx,
+    /50\. \[12-23\] \[51↑\] Benchmark Paper #50 \| https:\/\/huggingface\.co\/papers\/2612\.10049/,
+  );
 });

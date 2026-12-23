@@ -203,6 +203,33 @@ test('extractArticleFromHtml and extractImagesFromHtml preserve tables, captions
   assert.ok(hfExtracted.charCount > 3200 && hfExtracted.charCount <= 7500);
   assert.match(hfExtracted.text, /\| GLM-5\.4 \| 78\.2% \| 142 \|/);
   assert.doesNotMatch(hfExtracted.text, /chat_template_jinja|eos_token|Menu A|Mobile/);
+
+  // Verify leading link-list nav cluster outside <nav> (e.g. evals.alignment.org <div><ul>) is stripped cleanly without hurting legit short titles or tables
+  const leadingNavHtml = `<!doctype html><html><body>
+    <div class="wrapper">
+      <ul>
+        <li>Our Work</li>
+        <li>Research</li>
+        <li>Notes</li>
+        <li>Updates</li>
+        <li>About</li>
+        <li>Donate</li>
+        <li>Careers</li>
+        <li>Search</li>
+      </ul>
+      <h1>Evaluating Frontier AI Systems Under Autonomous Tool Use</h1>
+      <p>We measured how long-horizon autonomous coding agents behave when external tool calls return partial errors or unexpected schema changes across 140 benchmark tasks.</p>
+    </div>
+  </body></html>`;
+  const navCleaned = extractArticleFromHtml(leadingNavHtml, 'https://evals.alignment.org/report');
+  assert.doesNotMatch(navCleaned.text, /Our Work|Donate|Careers/);
+  assert.match(navCleaned.text, /^## Evaluating Frontier AI Systems Under Autonomous Tool Use/);
+
+  // Legitimate short title followed directly by prose or a table must NOT be stripped
+  const shortTitleTableHtml = `<!doctype html><body><h2>GLM-5.4</h2><table><tr><th>Task</th><th>Score</th></tr><tr><td>SWE</td><td>78.2%</td></tr></table></body>`;
+  const tablePreserved = extractArticleFromHtml(shortTitleTableHtml, 'https://example.org/t');
+  assert.match(tablePreserved.text, /^## GLM-5\.4/);
+  assert.match(tablePreserved.text, /\| SWE \| 78\.2% \|/);
 });
 
 test('fetchArticlesBatch enforces T2 lock, redirect URL safety, AIHOT resolution/fallback, JS-shell detection, and --save-dir/--out', async (t) => {
