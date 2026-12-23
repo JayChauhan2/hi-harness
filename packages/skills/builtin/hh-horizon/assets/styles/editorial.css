@@ -1,14 +1,14 @@
-/* Register: editorial — Dead Language Society inspired warm literary serif magazine */
+/* Register: editorial — Dead Language Society inspired crisp literary serif magazine */
 :root {
-  --hz-bg: #f8f4ec;
-  --hz-surface: #fdfbf7;
-  --hz-surface-alt: #f1eadc;
-  --hz-ink: #231f1c;
-  --hz-ink-muted: #655b52;
+  --hz-bg: #ffffff;
+  --hz-surface: #ffffff;
+  --hz-surface-alt: #fafafa;
+  --hz-ink: #18181b;
+  --hz-ink-muted: #52525b;
   --hz-accent: #7a2e2e;
-  --hz-accent-soft: #f3e4e2;
-  --hz-border: #dfd5c5;
-  --hz-code-bg: #eee7d9;
+  --hz-accent-soft: #faf0f0;
+  --hz-border: #e5e7eb;
+  --hz-code-bg: #f4f4f5;
   --hz-font-body:
     'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, 'Times New Roman',
     serif;

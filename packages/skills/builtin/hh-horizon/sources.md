@@ -95,7 +95,7 @@
 
 ### 6) 科学、人文、哲学与跨界视野（专门破信息茧房）
 
-- **Stanford Encyclopedia of Philosophy（SEP，斯坦福哲学百科）**：`https://plato.stanford.edu/rss/sep.xml`（主站 `https://plato.stanford.edu/`；全球最高水准哲学与核心思想百科，深度洞见/哲学观点首选一手权威溯源；**引用时必须转译为简单直白、强逻辑的日常语言，严禁照搬晦涩学术术语**）
+- **Stanford Encyclopedia of Philosophy（SEP，隐形案头工具书与检索索引）**：`https://plato.stanford.edu/rss/sep.xml`（主站 `https://plato.stanford.edu/`；仅作作者幕后查寻一手思想家与原始著作的**隐形案头工具书**，**严禁在读者可见的正文、标题、动态卡片或摘要中点名「斯坦福哲学百科」「斯坦福百科」「SEP」「哲学百科全书」**；确需溯源时直接自然引用一手作者或原始著作，并用直白人话转译）
 - Quanta Magazine：`https://www.quantamagazine.org/feed/`
 - Aeon：`https://aeon.co/feed.rss`
 - Farnam Street：`https://fs.blog/feed/`

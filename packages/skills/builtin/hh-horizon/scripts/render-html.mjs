@@ -5,7 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 
-const MAX_OUTPUT_BYTES = 819_200; // 800 KiB (224 KiB below Desktop's 1 MiB preview cap)
+const MAX_OUTPUT_BYTES = 942_080; // 920 KiB (104 KiB below Desktop's 1 MiB preview cap)
 const MAX_LOCAL_IMAGE_BYTES = 204_800; // 200 KiB
 const REGISTERS = new Set(['brief', 'method', 'editorial', 'field-notes']);
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -19,6 +19,9 @@ const ALLOWED_HTML_TAGS = new Set([
   'p',
   'strong',
   'em',
+  'mark',
+  'u',
+  'span',
   'code',
   'ul',
   'ol',
@@ -35,6 +38,8 @@ const ALLOWED_HTML_TAGS = new Set([
   'cite',
   'img',
 ]);
+
+const ALLOWED_INLINE_CLASSES = new Set(['hz-wavy']);
 
 const ALLOWED_SVG_TAGS = new Set([
   'svg',
@@ -1250,6 +1255,44 @@ async function validateAndTransformArticle(rootChildren, meta, workspaceDir) {
           );
         }
       }
+    } else if (name === 'span') {
+      const keys = Object.keys(attrs);
+      if (keys.length !== 1 || keys[0] !== 'class') {
+        throw new RenderError(
+          'ERR_FORBIDDEN_ATTR',
+          loc,
+          '<span> must declare only class="hz-wavy".',
+        );
+      }
+      const cls = attrs.class.trim();
+      if (!ALLOWED_INLINE_CLASSES.has(cls)) {
+        throw new RenderError(
+          'ERR_FORBIDDEN_ATTR',
+          loc,
+          `Class "${attrs.class}" is not allowed on <span>; only "hz-wavy" is permitted.`,
+        );
+      }
+      node.normalizedClass = cls;
+    } else if (name === 'u') {
+      const keys = Object.keys(attrs);
+      if (keys.length > 0) {
+        if (keys.length !== 1 || keys[0] !== 'class') {
+          throw new RenderError(
+            'ERR_FORBIDDEN_ATTR',
+            loc,
+            `Attribute "${keys.find((k) => k !== 'class') ?? keys[0]}" is not allowed on <u>; only optional class="hz-wavy" is permitted.`,
+          );
+        }
+        const cls = attrs.class.trim();
+        if (!ALLOWED_INLINE_CLASSES.has(cls)) {
+          throw new RenderError(
+            'ERR_FORBIDDEN_ATTR',
+            loc,
+            `Class "${attrs.class}" is not allowed on <u>; only "hz-wavy" is permitted.`,
+          );
+        }
+        node.normalizedClass = cls;
+      }
     } else if (name !== 'article') {
       const keys = Object.keys(attrs);
       if (keys.length > 0) {
@@ -1330,6 +1373,9 @@ function serializeHtmlNode(node, leadNode, heroFigureNode) {
       .map(([k, v]) => ` ${k}="${escapeHtml(v)}"`)
       .join('');
     return `<${node.name}${attrStr}>${inner}</${node.name}>`;
+  }
+  if ((node.name === 'span' || node.name === 'u') && node.normalizedClass) {
+    return `<${node.name} class="${escapeHtml(node.normalizedClass)}">${inner}</${node.name}>`;
   }
   return `<${node.name}>${inner}</${node.name}>`;
 }
@@ -1420,7 +1466,7 @@ async function atomicWriteBytes(outPath, buf) {
   }
 }
 
-const HELP_TEXT = `render-html.mjs — Compile semantic .src.html + meta.json into offline zero-external-link static HTML (<= 800 KiB)
+const HELP_TEXT = `render-html.mjs — Compile semantic .src.html + meta.json into offline zero-external-link static HTML (<= 920 KiB)
 
 Usage:
   node render-html.mjs --src <draft.src.html> --meta <meta.json> --out <out.html> [options]
@@ -1440,7 +1486,7 @@ Allowed .src.html Skeleton:
     <!-- optional single hero figure --> <figure><img data-local-src="note/drafts/.../hero.jpg" alt="..." /><figcaption>...</figcaption></figure>
     <section><h2>Heading</h2><p>Body<cite data-ref="1.1"></cite></p></section>
   </article>
-  Allowed tags: h2,h3,p,strong,em,code,ul,ol,li,blockquote,figure,figcaption,table,thead,tbody,tr,th,td,cite,img,svg(static). No <script>, <a>, comments, or external src/href.
+  Allowed tags: h2,h3,p,strong,em,mark,u,span(class="hz-wavy"),code,ul,ol,li,blockquote,figure,figcaption,table,thead,tbody,tr,th,td,cite,img,svg(static). No <script>, <a>, comments, or external src/href.
 
 Minimal meta.json:
   {"lang":"zh-CN","issueId":"2026-12-23","slot":"news","title":"...","publishedDate":"2026-12-23","readingMinutes":4,"items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"title":"...","url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
@@ -1556,7 +1602,7 @@ async function main() {
       throw new RenderError(
         'ERR_OUTPUT_TOO_LARGE',
         flags.out,
-        `Compiled HTML is ${outputBytes.byteLength} bytes, exceeding the 800 KiB (${MAX_OUTPUT_BYTES} bytes) limit.`,
+        `Compiled HTML is ${outputBytes.byteLength} bytes, exceeding the 920 KiB (${MAX_OUTPUT_BYTES} bytes) limit. Re-fetch images with smaller --max-bytes 45000 --max-width 800 or drop lower-value images.`,
       );
     }
 

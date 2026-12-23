@@ -241,8 +241,16 @@ test('render-html compiles all 4 registers x 2 languages with strict offline, CS
       ]);
 
       const rawBytes = await readFile(outPath);
-      assert.ok(rawBytes.byteLength <= 819_200, 'HTML must stay <= 800 KiB');
+      assert.ok(rawBytes.byteLength <= 942_080, 'HTML must stay <= 920 KiB');
       const html = new TextDecoder('utf-8', { fatal: true }).decode(rawBytes);
+
+      // Pure white page canvas across all 4 registers + tabular-nums table styling + inline emphasis primitives
+      assert.match(html, /--hz-bg:\s*#ffffff;/);
+      assert.doesNotMatch(html, /--hz-bg:\s*#(?!ffffff\b)[0-9a-f]{3,6}/i);
+      assert.match(html, /font-variant-numeric:\s*tabular-nums;/);
+      assert.match(html, /\bmark\s*\{/);
+      assert.match(html, /\bu\s*\{/);
+      assert.match(html, /\.hz-wavy,\s*u\.hz-wavy\s*\{/);
 
       // Strict offline / sandbox security invariants
       assert.doesNotMatch(html, /<script\b/i);
@@ -304,6 +312,7 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
   </figure>
   <section>
     <h2>Embedded Figure</h2>
+    <p>Key points support <strong>bold</strong>, <mark>soft highlight</mark>, <u>clean underline</u>, <u class="hz-wavy">wavy u</u>, and <span class="hz-wavy">wavy span</span> emphasis.</p>
     <figure>
       <img data-local-src="note/drafts/chart.png" alt="1x1 benchmark swatch" />
       <figcaption>Local PNG embedded offline as a data URI.</figcaption>
@@ -334,16 +343,19 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
   assert.match(html, /figure\.hz-hero\s*\{/);
   assert.match(html, /section figure img\s*\{/);
   // In-section figure stays plain <figure> without hz-hero class
-  assert.match(html, /<h2>Embedded Figure<\/h2>\s*<figure>\s*<img src="data:image\/png;base64,/);
+  assert.match(
+    html,
+    /<h2>Embedded Figure<\/h2>\s*<p>Key points support <strong>bold<\/strong>, <mark>soft highlight<\/mark>, <u>clean underline<\/u>, <u class="hz-wavy">wavy u<\/u>, and <span class="hz-wavy">wavy span<\/span> emphasis\.<\/p>\s*<figure>\s*<img src="data:image\/png;base64,/,
+  );
   assert.match(html, /--hz-accent: #224466;/);
   assert.doesNotMatch(html, /\bsrc\s*=\s*["']https?:\/\//i);
 
-  // Verify 800 KiB budget accepts ~550 KiB output (above old 512 KiB cap)
-  const mediumSrc = join(noteDir, 'drafts', 'medium-550k.src.html');
-  const mediumOut = join(noteDir, 'issues', 'medium-550k.html');
+  // Verify 920 KiB budget accepts ~860 KiB output (above old 800 KiB cap, below Desktop 1 MiB ceiling)
+  const mediumSrc = join(noteDir, 'drafts', 'medium-860k.src.html');
+  const mediumOut = join(noteDir, 'issues', 'medium-860k.html');
   await writeFile(
     mediumSrc,
-    `<article data-register="brief"><h1>Medium</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(550_000)}</p></section></article>`,
+    `<article data-register="brief"><h1>Medium</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(860_000)}</p></section></article>`,
     'utf8',
   );
   const mediumRes = runRender([
@@ -357,7 +369,7 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
     noteDir,
   ]);
   assert.equal(mediumRes.status, 0, JSON.stringify(mediumRes.json));
-  assert.ok(mediumRes.json.bytes > 524_288 && mediumRes.json.bytes <= 819_200);
+  assert.ok(mediumRes.json.bytes > 819_200 && mediumRes.json.bytes <= 942_080);
 });
 
 test('render-html rejects all unsafe HTML, SVG, citations, local images, user CSS, and oversized output without writing --out', async (t) => {
@@ -486,8 +498,33 @@ test('render-html rejects all unsafe HTML, SVG, citations, local images, user CS
       'ERR_MISSING_FIGCAPTION',
     ],
     [
-      'oversized-html-800k',
-      `<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(830_000)}</p></section></article>`,
+      'bare-span',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p><span>plain</span></p></section></article>',
+      'ERR_FORBIDDEN_ATTR',
+    ],
+    [
+      'span-disallowed-class',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p><span class="evil">bad</span></p></section></article>',
+      'ERR_FORBIDDEN_ATTR',
+    ],
+    [
+      'span-extra-class',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p><span class="hz-wavy extra">bad</span></p></section></article>',
+      'ERR_FORBIDDEN_ATTR',
+    ],
+    [
+      'u-disallowed-class',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p><u class="evil">bad</u></p></section></article>',
+      'ERR_FORBIDDEN_ATTR',
+    ],
+    [
+      'mark-inline-style',
+      '<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p><mark style="color:red">bad</mark></p></section></article>',
+      'ERR_FORBIDDEN_ATTR',
+    ],
+    [
+      'oversized-html-920k',
+      `<article data-register="brief"><h1>T</h1><p>Lead</p><section><h2>S</h2><p>${'A'.repeat(950_000)}</p></section></article>`,
       'ERR_OUTPUT_TOO_LARGE',
     ],
   ];
@@ -513,6 +550,10 @@ test('render-html rejects all unsafe HTML, SVG, citations, local images, user CS
       expectedCode,
       `Case ${name} unexpected code: ${JSON.stringify(res.json)}`,
     );
+    if (name === 'oversized-html-920k') {
+      assert.match(res.json.reason, /942080/);
+      assert.match(res.json.reason, /--max-bytes 45000 --max-width 800/);
+    }
     await assert.rejects(access(outPath), `Case ${name} must not write --out`);
   }
 

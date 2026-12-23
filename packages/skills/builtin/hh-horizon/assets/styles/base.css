@@ -1,14 +1,14 @@
 /* hh-horizon editorial design system — base.css (zero external URLs, offline CSP safe) */
 :root {
-  --hz-bg: #faf9f6;
+  --hz-bg: #ffffff;
   --hz-surface: #ffffff;
-  --hz-surface-alt: #f3f1ec;
-  --hz-ink: #1b1d1f;
-  --hz-ink-muted: #596069;
+  --hz-surface-alt: #f8fafc;
+  --hz-ink: #18181b;
+  --hz-ink-muted: #52525b;
   --hz-accent: #1f5c73;
-  --hz-accent-soft: #e9f2f5;
-  --hz-border: #e2dfd7;
-  --hz-code-bg: #f0eee8;
+  --hz-accent-soft: #eef6f9;
+  --hz-border: #e5e7eb;
+  --hz-code-bg: #f4f4f5;
   --hz-font-body:
     'PingFang SC', 'Hiragino Sans GB', 'Noto Sans CJK SC', 'Microsoft YaHei', -apple-system,
     BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
@@ -156,6 +156,30 @@ em {
   font-style: italic;
 }
 
+mark {
+  background-color: rgba(254, 240, 138, 0.55);
+  color: inherit;
+  padding: 0.06em 0.24em;
+  border-radius: 3px;
+}
+
+u {
+  text-decoration-line: underline;
+  text-decoration-style: solid;
+  text-decoration-color: var(--hz-accent);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.5px;
+}
+
+.hz-wavy,
+u.hz-wavy {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-color: var(--hz-accent);
+  text-underline-offset: 4px;
+  text-decoration-thickness: 1.35px;
+}
+
 code {
   font-family: var(--hz-font-mono);
   font-size: 0.875em;
@@ -281,11 +305,12 @@ table {
   border-collapse: collapse;
   font-size: 0.9rem;
   line-height: 1.55;
+  font-variant-numeric: tabular-nums;
 }
 
 th,
 td {
-  padding: 10px 12px;
+  padding: 11px 14px;
   text-align: left;
   vertical-align: top;
   border-bottom: 1px solid var(--hz-border);
@@ -297,6 +322,7 @@ thead th {
   font-weight: 650;
   color: var(--hz-ink);
   white-space: normal;
+  border-bottom: 1px solid var(--hz-border);
 }
 
 tbody tr:last-child td,

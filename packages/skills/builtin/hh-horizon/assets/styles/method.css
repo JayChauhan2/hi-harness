@@ -1,14 +1,14 @@
 /* Register: method — Anthropic / METR inspired analytical typography & precision tables */
 :root {
-  --hz-bg: #f9f8f5;
+  --hz-bg: #ffffff;
   --hz-surface: #ffffff;
-  --hz-surface-alt: #f1eee7;
-  --hz-ink: #191918;
-  --hz-ink-muted: #5c5a54;
+  --hz-surface-alt: #fafafa;
+  --hz-ink: #18181b;
+  --hz-ink-muted: #52525b;
   --hz-accent: #b4532a;
-  --hz-accent-soft: #f7eae3;
-  --hz-border: #e1dcd1;
-  --hz-code-bg: #efeae0;
+  --hz-accent-soft: #fdf2ee;
+  --hz-border: #e5e7eb;
+  --hz-code-bg: #f4f4f5;
   --hz-font-heading:
     'Songti SC', 'STSong', 'Noto Serif CJK SC', 'Source Han Serif SC', Georgia, serif;
   --hz-radius: 6px;

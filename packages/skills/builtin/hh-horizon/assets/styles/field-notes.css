@@ -1,14 +1,14 @@
 /* Register: field-notes — Structured observation log, timeline rail & counterexamples */
 :root {
-  --hz-bg: #f6f7f4;
+  --hz-bg: #ffffff;
   --hz-surface: #ffffff;
-  --hz-surface-alt: #ecefe9;
-  --hz-ink: #1f2421;
-  --hz-ink-muted: #546159;
+  --hz-surface-alt: #f8fafc;
+  --hz-ink: #18181b;
+  --hz-ink-muted: #52525b;
   --hz-accent: #2f634a;
-  --hz-accent-soft: #e4f0e9;
-  --hz-border: #d6ddd6;
-  --hz-code-bg: #e9eee8;
+  --hz-accent-soft: #eef6f1;
+  --hz-border: #e5e7eb;
+  --hz-code-bg: #f4f4f5;
   --hz-radius: 6px;
   --hz-line-height: 1.76;
 }

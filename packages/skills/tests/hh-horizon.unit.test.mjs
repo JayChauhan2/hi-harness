@@ -100,7 +100,19 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /双向钢人论证/);
   assert.match(doc.content, /cold_start_insufficient_user_context/);
   assert.match(doc.content, /fetch-image\.mjs/);
-  assert.match(doc.content, /note\/issues\/<issueId>-cover\.<ext>/);
+  assert.match(doc.content, /hh-horizon:<issueId>:news/);
+  assert.match(doc.content, /hh-horizon:<issueId>:method/);
+  assert.match(doc.content, /按栏目拆分/);
+  assert.match(doc.content, /progressIds/);
+  assert.match(doc.content, /单点打穿/);
+  assert.match(doc.content, /视觉前置/);
+  assert.match(doc.content, /斯坦福哲学百科/);
+  assert.match(doc.content, /……都在……，却很少……/);
+  assert.match(doc.content, /把……拆开看/);
+  assert.match(doc.content, /别问……，只看……/);
+  assert.match(doc.content, /<mark>/);
+  assert.match(doc.content, /hz-wavy/);
+  assert.match(doc.content, /note\/issues\/<issueId>-<slot>-cover\.<ext>/);
   assert.match(doc.content, /\.hz-hero/);
   assert.match(doc.content, /排除软广与厂商自吹/);
   assert.match(doc.content, /全源同尺、交叉印证、反震惊体、不盲从官博/);
@@ -114,7 +126,13 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /开创历史/);
   assert.match(doc.content, /彻底颠覆/);
   assert.match(doc.content, /OpenAI \/ Anthropic \/ DeepSeek \/ Google DeepMind \/ Gemini/);
-  assert.match(doc.content, /目标 3 条/);
+  assert.match(doc.content, /目标 3–5 条/);
+  assert.match(doc.content, /最多 5 条/);
+  assert.match(doc.content, /最多 3 张/);
+  assert.match(doc.content, /多维跑分\/价格对比/);
+  assert.match(doc.content, /<table>/);
+  assert.match(doc.content, /920 KiB/);
+  assert.match(doc.content, /--max-bytes 50000 --max-width 840/);
   assert.match(doc.content, /至少 2 条不同事件/);
   assert.match(doc.content, /在什么条件下不再成立/);
   assert.doesNotMatch(doc.content, /`类比失效边界`/);
@@ -138,6 +156,15 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     `playbooks/deep-insight.md should stay concise (<= 90 lines), got ${deepInsightLines} lines`,
   );
   assert.match(deepInsightMd, /与 `news` 彻底解耦/);
+  assert.match(deepInsightMd, /单点打穿/);
+  assert.match(deepInsightMd, /≤ 1 个/);
+  assert.match(deepInsightMd, /视觉前置/);
+  assert.match(deepInsightMd, /隐形案头工具书/);
+  assert.match(deepInsightMd, /严禁点名「斯坦福哲学百科」/);
+  assert.match(deepInsightMd, /……都在……，却很少……/);
+  assert.match(deepInsightMd, /把……拆开看/);
+  assert.match(deepInsightMd, /别问……，只看……/);
+  assert.match(deepInsightMd, /团队里几乎都会分成两派/);
   assert.match(deepInsightMd, /最近发展区（ZPD/);
   assert.match(deepInsightMd, /cold_start_insufficient_user_context/);
   assert.match(deepInsightMd, /ledger\.mjs" lookup --dir \. --event-key <key> --url <url> --topic/);
@@ -155,9 +182,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(deepInsightMd, /ADHD/);
   assert.match(deepInsightMd, /禁止悬空概念|禁悬空概念/);
   assert.match(deepInsightMd, /严禁晦涩比喻|晦涩难懂的比喻/);
-  assert.match(deepInsightMd, /反 AI 模板腔|反 AI 套话/);
+  assert.match(deepInsightMd, /反 AI 模板腔|反 AI 套话|去 AI 味/);
   assert.match(deepInsightMd, /2–4 句/);
-  // Worked example (Section 4) must NOT contain mechanical bold scaffolding labels
+  // Worked example (Section 4) must NOT contain mechanical bold scaffolding labels or banned AI clichés
   const exampleStart = deepInsightMd.indexOf('## 4.');
   assert.ok(exampleStart > 0, 'playbooks/deep-insight.md must have Section 4 worked example');
   const workedExample = deepInsightMd.slice(exampleStart);
@@ -166,19 +193,31 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     /\*\*(?:困境与结论|隐含假设与常见误区|双向钢人|核心变量与三步动作|一手依据与边界|关键追问)\*\*/,
     'Worked example must model natural editorial prose without scaffolding labels',
   );
+  assert.doesNotMatch(
+    workedExample,
+    /团队里几乎都会分成两派|两派吵来吵去|隐含了一个没说破的前提|把.*拆开看|别问.*只看|斯坦福哲学百科/,
+    'Worked example must not model banned AI clichés or SEP name-drops',
+  );
   assert.doesNotMatch(deepInsightMd, /--dr-|\.dr-/);
 
-  // Editorial layout playbook checks (hero banner, fetch-image.mjs, 800 KiB budget, register rotation)
+  // Editorial layout playbook checks (pure white canvas, inline emphasis, table/chart priority, hero banner, fetch-image.mjs, 920 KiB budget, 2-5 news / <=3 images, register rotation)
   const layoutMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/editorial-layout.md', {
     source: 'builtin',
   });
   assert.match(layoutMd, /fetch-image\.mjs/);
   assert.match(layoutMd, /\.hz-hero/);
-  assert.match(layoutMd, /--hz-bg/);
+  assert.match(layoutMd, /--hz-bg: #ffffff/);
+  assert.match(layoutMd, /<mark>/);
+  assert.match(layoutMd, /class="hz-wavy"/);
+  assert.match(layoutMd, /多维跑分\/价格对比图表与表格优先/);
+  assert.match(layoutMd, /<table>/);
+  assert.match(layoutMd, /2–5 条，每条最多 3 张高价值原文图/);
+  assert.match(layoutMd, /视觉前置/);
+  assert.match(layoutMd, /--max-bytes 50000 --max-width 840/);
   assert.match(layoutMd, /神一致，形有变化/);
   assert.match(layoutMd, /recentIssues/);
   assert.doesNotMatch(layoutMd, /--dr-|\.dr-/);
-  assert.match(layoutMd, /800 KiB/);
+  assert.match(layoutMd, /920 KiB/);
 
   // Freshness, RSS-first / browser-assisted no-scraper discipline, 6-domain catalog, expansion portals, and T2 append slot in sources.md
   const sourcesMd = await readSkillFile(workspace, 'hh-horizon', 'sources.md', {
@@ -297,6 +336,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /168 小时/);
   assert.match(sourcesMd, /先做漏选检查/);
   assert.match(sourcesMd, /禁止用“跨界”当作排除热门主业的理由/);
+  assert.match(sourcesMd, /隐形案头工具书/);
+  assert.match(sourcesMd, /严禁在读者可见的正文、标题、动态卡片或摘要中点名「斯坦福哲学百科」/);
   assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);
 
   // Binary 1/0 reader-first QA gates (N1-N3, M1, C1-C2) + purpose/cold-start + visuals/cover + preserved schema
@@ -342,12 +383,23 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /零悬空概念/);
   assert.match(qaMd, /反晦涩比喻/);
   assert.match(qaMd, /内容形态与自然解读/);
+  assert.match(qaMd, /2–5 条独立变化/);
+  assert.match(qaMd, /每条资讯最多配 3 张/);
+  assert.match(qaMd, /单点打穿/);
+  assert.match(qaMd, /视觉前置/);
+  assert.match(qaMd, /堆砌 ≥4 个跨模型\/跨方案对比数字/);
   assert.match(qaMd, /没明显改变绝不硬掰说教/);
-  assert.match(qaMd, /反 AI 套话、反标题党夸大与高密度表达/);
+  assert.match(qaMd, /反 AI 套话、中文去 AI 味黑名单与反标题党夸大/);
+  assert.match(qaMd, /……都在……，却很少……/);
+  assert.match(qaMd, /把……拆开看/);
+  assert.match(qaMd, /别问……，只看……/);
   assert.match(qaMd, /震惊.*炸裂.*屠榜.*开创历史.*彻底颠覆/);
   assert.match(qaMd, /AI 模板腔/);
-  assert.match(qaMd, /三端严禁露出幕后思考术语\/教条标签\/工程词/);
-  assert.match(qaMd, /卡片与主聊提醒能用/);
+  assert.match(qaMd, /三端严禁露出幕后思考术语\/教条标签\/工程词\/百科点名/);
+  assert.match(qaMd, /斯坦福哲学百科 \/ 斯坦福百科 \/ SEP \/ 哲学百科全书/);
+  assert.match(qaMd, /按栏目独立卡片与单次主聊提醒能用/);
+  assert.match(qaMd, /hh-horizon:<issueId>:news/);
+  assert.match(qaMd, /hh-horizon:<issueId>:method/);
   assert.match(qaMd, /与当日新闻解耦/);
   assert.match(qaMd, /长期 Spec \/ Spec Diff/);
   assert.match(qaMd, /goals_notify/);
@@ -362,7 +414,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /goals_publish_progress\.cover/);
   assert.match(qaMd, /\.hz-hero/);
   assert.doesNotMatch(qaMd, /--dr-|\.dr-/);
-  assert.match(qaMd, /≤ 800 KiB/);
+  assert.match(qaMd, /≤ 920 KiB/);
   assert.match(qaMd, /禁止平均分抵消/);
   assert.match(qaMd, /绝不把同会话自评当成人类喜欢的证据/);
   assert.match(qaMd, /"checkedDimensions"/);
@@ -397,6 +449,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
       /--dr-|\.dr-/,
       `${rel} must not contain stale dr- CSS classes or tokens`,
     );
+    if (rel.startsWith('assets/styles/') && rel.endsWith('.css')) {
+      assert.match(content, /--hz-bg:\s*#ffffff;/, `${rel} must set pure white --hz-bg: #ffffff`);
+    }
   }
 
   // Every base .md file must end with a trailing newline for safe .append overlays.

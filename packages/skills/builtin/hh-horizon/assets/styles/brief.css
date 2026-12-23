@@ -1,14 +1,14 @@
 /* Register: brief — Ruanyifeng Weekly inspired crisp hierarchy & concept cards */
 :root {
-  --hz-bg: #fbfcfd;
+  --hz-bg: #ffffff;
   --hz-surface: #ffffff;
-  --hz-surface-alt: #f2f6f9;
-  --hz-ink: #17202a;
-  --hz-ink-muted: #526170;
+  --hz-surface-alt: #f8fafc;
+  --hz-ink: #18181b;
+  --hz-ink-muted: #52525b;
   --hz-accent: #1d5f7a;
-  --hz-accent-soft: #e6f2f7;
-  --hz-border: #dce4eb;
-  --hz-code-bg: #edf2f6;
+  --hz-accent-soft: #eaf4f8;
+  --hz-border: #e5e7eb;
+  --hz-code-bg: #f4f4f5;
   --hz-radius: 7px;
   --hz-line-height: 1.76;
 }

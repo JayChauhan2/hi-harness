@@ -956,3 +956,135 @@ test('ledger cleanup-drafts deletes note/drafts/<issueId> only after terminal is
   assert.equal(symRes.json.code, 'ERR_INVALID_PATH');
   assert.equal(await readFile(join(externalDir, 'keep.txt'), 'utf8'), 'do-not-delete');
 });
+
+test('ledger supports per-slot progressId on article and progressIds object/array on issue alongside legacy progressId/receipt', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-progress-ids-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const newsArt = {
+    v: 1,
+    id: 'art:2026-12-23:news',
+    at: '2026-12-23T08:10:00Z',
+    type: 'article',
+    articleId: '2026-12-23-news',
+    issueId: '2026-12-23',
+    slot: 'news',
+    title: 'Daily AI Brief',
+    path: 'note/issues/2026-12-23-news.html',
+    progressId: 'prog_news_1',
+    items: [
+      {
+        eventKey: 'ev-news-1',
+        topic: 'Models',
+        claim: 'New open weights release.',
+        sources: [{ url: 'https://example.org/news-1', date: '2026-12-23', locator: 'Sec 1' }],
+      },
+    ],
+  };
+  const methodArt = {
+    v: 1,
+    id: 'art:2026-12-23:method',
+    at: '2026-12-23T08:11:00Z',
+    type: 'article',
+    articleId: '2026-12-23-method',
+    issueId: '2026-12-23',
+    slot: 'method',
+    title: 'Reference-Class Forecasting',
+    path: 'note/issues/2026-12-23-method.html',
+    progressId: 'prog_method_1',
+    items: [
+      {
+        eventKey: 'ev-method-1',
+        topic: 'Forecasting',
+        claim: 'Anchor estimates to historical base rates.',
+        sources: [{ url: 'https://example.org/method-1', date: '2026-12-23', locator: 'Ch 2' }],
+      },
+    ],
+  };
+  assert.equal(runLedger(['append', '--dir', dir, '--json', JSON.stringify(newsArt)]).status, 0);
+  assert.equal(runLedger(['append', '--dir', dir, '--json', JSON.stringify(methodArt)]).status, 0);
+
+  // Per-slot progressIds map
+  const issueMap = {
+    v: 1,
+    id: 'iss:2026-12-23:sent',
+    at: '2026-12-23T08:15:00Z',
+    type: 'issue',
+    issueId: '2026-12-23',
+    state: 'sent',
+    articleIds: ['2026-12-23-news', '2026-12-23-method'],
+    omitted: [],
+    progressIds: { news: 'prog_news_1', method: 'prog_method_1' },
+  };
+  assert.equal(runLedger(['append', '--dir', dir, '--json', JSON.stringify(issueMap)]).status, 0);
+
+  // Also accepts progressIds as string array and legacy progressId
+  const issueArray = {
+    v: 1,
+    id: 'iss:2026-12-22:sent',
+    at: '2026-12-22T08:15:00Z',
+    type: 'issue',
+    issueId: '2026-12-22',
+    state: 'sent',
+    articleIds: [],
+    omitted: [],
+    progressId: 'prog_legacy_0',
+    progressIds: ['prog_a', 'prog_b'],
+  };
+  assert.equal(runLedger(['append', '--dir', dir, '--json', JSON.stringify(issueArray)]).status, 0);
+
+  // Rejects invalid slot key in progressIds object and empty string in array
+  for (const badProgressIds of [{ invalidSlot: 'prog_x' }, { news: '' }, [''], 123]) {
+    const badRes = runLedger([
+      'append',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        id: `iss:bad:${JSON.stringify(badProgressIds)}`,
+        at: '2026-12-23T08:20:00Z',
+        type: 'issue',
+        issueId: '2026-12-24',
+        state: 'sent',
+        articleIds: [],
+        omitted: [],
+        progressIds: badProgressIds,
+      }),
+    ]);
+    assert.equal(
+      badRes.status,
+      1,
+      `Should reject bad progressIds ${JSON.stringify(badProgressIds)}`,
+    );
+    assert.equal(badRes.json.code, 'INVALID_INPUT');
+  }
+
+  const ctx = runLedger([
+    'context',
+    '--dir',
+    dir,
+    '--issue-id',
+    '2026-12-23',
+    '--now',
+    '2026-12-23T09:00:00Z',
+  ]);
+  assert.equal(ctx.status, 0);
+  assert.deepEqual(ctx.json.currentIssue.progressIds, {
+    news: 'prog_news_1',
+    method: 'prog_method_1',
+  });
+  const latest = ctx.json.recentIssues.find((r) => r.issueId === '2026-12-23');
+  assert.deepEqual(latest.progressIds, { news: 'prog_news_1', method: 'prog_method_1' });
+  assert.deepEqual(
+    latest.articles.map((a) => [a.slot, a.progressId]),
+    [
+      ['news', 'prog_news_1'],
+      ['method', 'prog_method_1'],
+    ],
+  );
+  const older = ctx.json.recentIssues.find((r) => r.issueId === '2026-12-22');
+  assert.equal(older.progressId, 'prog_legacy_0');
+  assert.deepEqual(older.progressIds, ['prog_a', 'prog_b']);
+});

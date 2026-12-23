@@ -341,6 +341,9 @@ function validateEditionEvent(ev, errorCode = 'INVALID_INPUT', extra = {}) {
       if (ev.issueId !== undefined && !isNonEmptyString(ev.issueId)) {
         fail('article.issueId must be a non-empty string when provided.');
       }
+      if (ev.progressId !== undefined && !isNonEmptyString(ev.progressId)) {
+        fail('article.progressId must be a non-empty string when provided.');
+      }
       if (!Array.isArray(ev.items) || ev.items.length === 0) {
         fail('article.items must be a non-empty array.');
       }
@@ -388,6 +391,26 @@ function validateEditionEvent(ev, errorCode = 'INVALID_INPUT', extra = {}) {
       }
       if (ev.receipt !== undefined && !isNonEmptyString(ev.receipt) && !isPlainObject(ev.receipt)) {
         fail('issue.receipt must be a string or object when provided.');
+      }
+      if (ev.progressId !== undefined && !isNonEmptyString(ev.progressId)) {
+        fail('issue.progressId must be a non-empty string when provided.');
+      }
+      if (ev.progressIds !== undefined) {
+        if (Array.isArray(ev.progressIds)) {
+          if (!ev.progressIds.every(isNonEmptyString)) {
+            fail('issue.progressIds array must contain only non-empty strings.');
+          }
+        } else if (isPlainObject(ev.progressIds)) {
+          for (const [slotKey, pid] of Object.entries(ev.progressIds)) {
+            if (!SLOTS.has(slotKey) || !isNonEmptyString(pid)) {
+              fail(
+                `issue.progressIds["${slotKey}"] must use slot "news" or "method" with a non-empty string value.`,
+              );
+            }
+          }
+        } else {
+          fail('issue.progressIds must be a string array or { news?, method? } object.');
+        }
       }
       break;
     }
@@ -1332,9 +1355,12 @@ function summarizeContext(prefsDoc, sourcesDoc, events, builtinSources, issueId,
           title: a.title,
           path: a.path,
           topics: a.items.map((it) => it.topic),
+          ...(a.progressId !== undefined ? { progressId: a.progressId } : {}),
         })),
       omitted: iss.omitted,
       ...(iss.receipt !== undefined ? { receipt: iss.receipt } : {}),
+      ...(iss.progressId !== undefined ? { progressId: iss.progressId } : {}),
+      ...(iss.progressIds !== undefined ? { progressIds: iss.progressIds } : {}),
     }));
 
   let currentIssue = null;
@@ -1352,6 +1378,8 @@ function summarizeContext(prefsDoc, sourcesDoc, events, builtinSources, issueId,
       articleIds: issueEv ? issueEv.articleIds : [],
       omitted: issueEv ? issueEv.omitted : [],
       ...(issueEv?.receipt !== undefined ? { receipt: issueEv.receipt } : {}),
+      ...(issueEv?.progressId !== undefined ? { progressId: issueEv.progressId } : {}),
+      ...(issueEv?.progressIds !== undefined ? { progressIds: issueEv.progressIds } : {}),
       coverage,
     };
   }
@@ -1813,10 +1841,10 @@ Commands & Flags:
 Minimal Valid JSON Payloads:
   coverage      {"v":1,"id":"cov:2026-12-23:hn","at":"2026-12-23T08:00:00Z","type":"coverage","issueId":"2026-12-23","sourceId":"https://hnrss.org/frontpage","tier":1,"result":"used"}
                 (results: used|noDelta|notSelected|noTool|noGrant|timeout|rateLimited|unreadable|gone|audienceDenied|isolationUnavailable)
-  article       {"v":1,"id":"art:2026-12-23:news","at":"2026-12-23T08:10:00Z","type":"article","articleId":"2026-12-23-news","issueId":"2026-12-23","slot":"news","title":"...","path":"note/issues/2026-12-23-news.html","items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
-                (optional per item: "priorId":"...","delta":"...")
-  issue         {"v":1,"id":"iss:2026-12-23","at":"2026-12-23T08:15:00Z","type":"issue","issueId":"2026-12-23","state":"sent","articleIds":["2026-12-23-news"],"omitted":[{"slot":"method","reason":"cold_start_insufficient_user_context"}],"receipt":"progress_id"}
-                (states: empty|ready|sent|unknown)
+  article       {"v":1,"id":"art:2026-12-23:news","at":"2026-12-23T08:10:00Z","type":"article","articleId":"2026-12-23-news","issueId":"2026-12-23","slot":"news","title":"...","path":"note/issues/2026-12-23-news.html","progressId":"prog_news","items":[{"eventKey":"slug","topic":"...","claim":"...","sources":[{"url":"https://...","date":"2026-12-23","locator":"Sec 1"}]}]}
+                (optional: "progressId" on article; "priorId","delta" per item)
+  issue         {"v":1,"id":"iss:2026-12-23","at":"2026-12-23T08:15:00Z","type":"issue","issueId":"2026-12-23","state":"sent","articleIds":["2026-12-23-news"],"omitted":[{"slot":"method","reason":"cold_start_insufficient_user_context"}],"progressIds":{"news":"prog_news"}}
+                (states: empty|ready|sent|unknown; supports progressIds ({news?,method?} or string[]), optional legacy progressId/receipt)
   internalStart {"v":1,"id":"internalStart:2026-12-23","at":"2026-12-23T08:05:00Z","type":"internalStart","issueId":"2026-12-23"}
   question      {"v":1,"id":"q:1","at":"2026-12-23T09:00:00Z","type":"question","articleId":"2026-12-23-news","ref":"chat:1","text":"..."}
   answered      {"v":1,"id":"ans:1","at":"2026-12-23T09:05:00Z","type":"answered","questionId":"q:1","answerRef":"chat:2"}
