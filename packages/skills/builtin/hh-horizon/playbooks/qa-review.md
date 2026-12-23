@@ -7,9 +7,9 @@
 - **优先独立异步 subagent**：在运行时支持异步子 Agent 回投时，为当期已编译的候选稿件派发一个**全新、独立的质检 subagent**（`fork_turns: none`），**严禁把生产者的草稿推理、对话历史或自我辩护喂给质检者**。
 - **质检者最小只读输入**：
   1. 待发布的动态卡片草稿：`summary`、`content` 与拟传 `cover` 路径/图注
-  2. 阶段 1 候选扫描、漏选检查与单句目的声明（`note/drafts/<YYYY-MM-DD>/plan.json`）及关键一手原文核验摘录（含日期与 URL）
-  3. 候选渲染成品路径：`note/drafts/<YYYY-MM-DD>/<slot>.html`
-  4. 元数据与来源清单：`note/drafts/<YYYY-MM-DD>/<slot>.meta.json`
+  2. 阶段 1 候选扫描、漏选检查与单句目的声明（`note/drafts/<issueId>/plan.json`）及关键一手原文核验摘录（含日期与 URL）
+  3. 候选渲染成品路径：`note/drafts/<issueId>/<slot>.html`
+  4. 元数据与来源清单：`note/drafts/<issueId>/<slot>.meta.json`
   5. 用户活的 Spec：`note/preferences.md`、`note/sources.md` 及近期 7 期标题/核心论点摘要（来自 `ledger.mjs context`）
 - **审稿顺序（严格按序，防止先入为主）**：
   1. **先遮住附件**：只读待发 `summary` 和 `content`，独立检验卡片能否读懂、有无术语堆砌；
@@ -36,8 +36,8 @@
 
 ### A. 视觉、头图、内联 SVG 与封面准确性
 
-1. **头图与逐条配图完整不重复**：当一手原文提供了可用图片时，`news` 具备顶层整篇头图（`.dr-hero`）且其余各条尽量配有相关原文图；每张原文配图的 `<figcaption>` 均已标注原始出处，且**同一张图片未在头图与正文重复出现**。
-2. **动态封面 `cover` 核验**：当本期抓取了可用图片时，`goals_publish_progress.cover` 指向已落盘的持久化文件 `note/issues/<YYYY-MM-DD>-cover.<ext>`，画面为清晰、匹配本期主题的横版主图（非模糊小图标、logo 或坏文件）。
+1. **头图与逐条配图完整不重复**：当一手原文提供了可用图片时，`news` 具备顶层整篇头图（`.hz-hero`）且其余各条尽量配有相关原文图；每张原文配图的 `<figcaption>` 均已标注原始出处，且**同一张图片未在头图与正文重复出现**。
+2. **动态封面 `cover` 核验**：当本期抓取了可用图片时，`goals_publish_progress.cover` 指向已落盘的持久化文件 `note/issues/<issueId>-cover.<ext>`，画面为清晰、匹配本期主题的横版主图（非模糊小图标、logo 或坏文件）。
 3. **图文一致与几何可读**：内联 `<svg>` 或内嵌本地图片中的数字、箭头方向、层级关系、标签含义与正文陈述及 `meta.json` 完全一致；SVG `viewBox` 坐标合理、`<text>` 不越界重叠，配色对比度充足，窄屏（320px/390px）缩放后清晰无横向溢出。
 4. **无障碍与离线纯净性**：`<figure>` 含非空 `<figcaption>`，SVG 含 `<title>` 与 `<desc>`，本地图含清晰 `alt` 与正文文字等价说明；零 `<script>`、零外链资源（`src` / `href` / `url(` / `@import` 中无 `http(s)://`）、编译后整篇 HTML 体积 **≤ 800 KiB**。
 
@@ -55,7 +55,7 @@
 
 ## 4. 结构化判定输出、处置与返修上限
 
-质检者对每篇候选稿件输出清晰判定（可写入 `note/drafts/<YYYY-MM-DD>/qa-<slot>.json`，**保持以下字段结构不变**）：
+质检者对每篇候选稿件输出清晰判定（可写入 `note/drafts/<issueId>/qa-<slot>.json`，**保持以下字段结构不变**）：
 
 ```json
 {
@@ -73,6 +73,6 @@
 
 - **判定与处置规则**：
   - **任一适用硬门禁（N1 / N2 / N3 / M1 / C1 / C2）为 `0`，或任一技术/视觉/封面/Spec 项不合规，即判 `REJECT`**，并在 `blockingIssues` 中写明失败编号、定位、原因与期望修正（未通过项同步映射至 `checkedDimensions` 对应维度）。
-  - **`PASS`**：允许 Goal Session 将成品复制到 `note/issues/<YYYY-MM-DD>-<slot>.html` 并进入阶段 4 交付。
+  - **`PASS`**：允许 Goal Session 将成品复制到 `note/issues/<issueId>-<slot>.html` 并进入阶段 4 交付。
   - **定向返修与 1 次上限**：只改失败部分并复验受影响的引用、卡片、封面和版式（不重置原文深读预算）；沿用现有**单篇最多 1 次自修上限**。
   - **单篇失败不阻塞全局**：某篇返修复检后仍失败，则在 `editions.jsonl` 记 `omitted(reason: "qa_failed")`，**只发另一合格篇并剔除卡片中对失败篇的承诺**；两篇均失败则安静记账不发动态也不通知主聊。

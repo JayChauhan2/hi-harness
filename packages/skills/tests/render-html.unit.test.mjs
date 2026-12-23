@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const renderScript = fileURLToPath(
-  new URL('../builtin/daily-reading/scripts/render-html.mjs', import.meta.url),
+  new URL('../builtin/hh-horizon/scripts/render-html.mjs', import.meta.url),
 );
 
 // Minimal valid 1x1 PNG (68 bytes)
@@ -201,7 +201,7 @@ function buildSourceHtml(register, lang) {
 }
 
 test('render-html compiles all 4 registers x 2 languages with strict offline, CSP, citation, and responsive guarantees', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-render-matrix-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-render-matrix-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const noteDir = join(dir, 'note');
   await mkdir(join(noteDir, 'issues'), { recursive: true });
@@ -253,35 +253,35 @@ test('render-html compiles all 4 registers x 2 languages with strict offline, CS
       assert.doesNotMatch(html, /@import\b/i);
 
       // Citations resolved inline and in plain-text footer
-      assert.match(html, /<cite class="dr-cite">\[1\]<\/cite>/);
-      assert.match(html, /<cite class="dr-cite">\[2\]<\/cite>/);
-      assert.match(html, /<cite class="dr-cite">\[3\]<\/cite>/);
-      assert.match(html, /<footer class="dr-references">/);
+      assert.match(html, /<cite class="hz-cite">\[1\]<\/cite>/);
+      assert.match(html, /<cite class="hz-cite">\[2\]<\/cite>/);
+      assert.match(html, /<cite class="hz-cite">\[3\]<\/cite>/);
+      assert.match(html, /<footer class="hz-references">/);
       assert.match(html, /https:\/\/primary\.example\.org\/energy\/lcos-2026/);
 
       // Responsive viewport + narrow-screen styling + table wrapper
       assert.match(html, /<meta name="viewport" content="width=device-width, initial-scale=1">/);
       assert.match(html, /@media \(max-width: 600px\)/);
       assert.match(html, /@media \(max-width: 400px\)/);
-      assert.match(html, /<div class="dr-table-wrap"><table>/);
+      assert.match(html, /<div class="hz-table-wrap"><table>/);
 
       if (register === 'method') {
         // User-facing slot 2 badge must be 深度洞见 / Deep Insight (not 深度方法论 / Deep Method).
         const expectedBadge = lang === 'zh-CN' ? '深度洞见' : 'Deep Insight';
-        assert.match(html, new RegExp(`<span class="dr-slot-badge">${expectedBadge}<\\/span>`));
+        assert.match(html, new RegExp(`<span class="hz-slot-badge">${expectedBadge}<\\/span>`));
         assert.doesNotMatch(html, /深度方法论|Deep Method/);
-        // Step-circle styles must scope strictly to section > ol so footer .dr-ref-list stays clean.
-        assert.match(html, /\.dr-article\[data-register='method'\] section > ol\s*\{/);
-        assert.match(html, /\.dr-article\[data-register='method'\] section > ol > li\s*\{/);
-        assert.match(html, /\.dr-article\[data-register='method'\] section > ol > li::before\s*\{/);
-        assert.doesNotMatch(html, /\.dr-article\[data-register='method'\] ol(?:\s|>)/);
+        // Step-circle styles must scope strictly to section > ol so footer .hz-ref-list stays clean.
+        assert.match(html, /\.hz-article\[data-register='method'\] section > ol\s*\{/);
+        assert.match(html, /\.hz-article\[data-register='method'\] section > ol > li\s*\{/);
+        assert.match(html, /\.hz-article\[data-register='method'\] section > ol > li::before\s*\{/);
+        assert.doesNotMatch(html, /\.hz-article\[data-register='method'\] ol(?:\s|>)/);
       }
     }
   }
 });
 
 test('render-html embeds valid local workspace PNG as data URI and applies allowlisted user CSS', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-render-img-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-render-img-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const noteDir = join(dir, 'note');
   await mkdir(join(noteDir, 'drafts'), { recursive: true });
@@ -291,7 +291,7 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
   await writeFile(join(noteDir, 'drafts', 'chart.png'), TINY_PNG);
   await writeFile(
     join(noteDir, 'templates', 'custom.css'),
-    '/* user overrides */\n:root {\n  --dr-accent: #224466;\n  --dr-measure: 64ch;\n  --dr-line-height: 1.8;\n}\n',
+    '/* user overrides */\n:root {\n  --hz-accent: #224466;\n  --hz-measure: 64ch;\n  --hz-line-height: 1.8;\n}\n',
     'utf8',
   );
 
@@ -330,12 +330,12 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
   ]);
   assert.equal(res.status, 0, JSON.stringify(res.json));
   const html = await readFile(outPath, 'utf8');
-  assert.match(html, /<figure class="dr-hero">\s*<img src="data:image\/png;base64,iVBORw0KGgo/);
-  assert.match(html, /figure\.dr-hero\s*\{/);
+  assert.match(html, /<figure class="hz-hero">\s*<img src="data:image\/png;base64,iVBORw0KGgo/);
+  assert.match(html, /figure\.hz-hero\s*\{/);
   assert.match(html, /section figure img\s*\{/);
-  // In-section figure stays plain <figure> without dr-hero class
+  // In-section figure stays plain <figure> without hz-hero class
   assert.match(html, /<h2>Embedded Figure<\/h2>\s*<figure>\s*<img src="data:image\/png;base64,/);
-  assert.match(html, /--dr-accent: #224466;/);
+  assert.match(html, /--hz-accent: #224466;/);
   assert.doesNotMatch(html, /\bsrc\s*=\s*["']https?:\/\//i);
 
   // Verify 800 KiB budget accepts ~550 KiB output (above old 512 KiB cap)
@@ -361,7 +361,7 @@ test('render-html embeds valid local workspace PNG as data URI and applies allow
 });
 
 test('render-html rejects all unsafe HTML, SVG, citations, local images, user CSS, and oversized output without writing --out', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-render-neg-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-render-neg-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const noteDir = join(dir, 'note');
   await mkdir(join(noteDir, 'drafts'), { recursive: true });
@@ -524,10 +524,11 @@ test('render-html rejects all unsafe HTML, SVG, citations, local images, user CS
     'utf8',
   );
   const badCssFiles = [
-    ['import.css', '@import "https://evil.example/a.css";\n:root { --dr-accent: #111; }'],
-    ['url.css', ':root { --dr-bg: url(https://evil.example/bg.png); }'],
+    ['import.css', '@import "https://evil.example/a.css";\n:root { --hz-accent: #111; }'],
+    ['url.css', ':root { --hz-bg: url(https://evil.example/bg.png); }'],
     ['selector.css', 'body { color: red; }'],
     ['unknown-var.css', ':root { --other-var: #111; }'],
+    ['legacy-dr-var.css', ':root { --dr-accent: #111; }'],
   ];
   for (const [fileName, cssText] of badCssFiles) {
     await writeFile(join(noteDir, 'templates', fileName), cssText, 'utf8');

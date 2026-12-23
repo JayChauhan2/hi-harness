@@ -14,8 +14,8 @@ const context = {
 
 const baseGoalInput = {
   ownerPrincipalId: 'owner-user',
-  title: 'Daily Picks and Deeper Thinking',
-  description: 'Curate daily high-signal insights and transferable methods.',
+  title: 'Horizon Briefings & Insights',
+  description: 'Curate cross-domain high-signal briefings and deep insights.',
   kind: 'ongoing',
   homeConversationId: 'main-conv',
   doneWhen: [],
@@ -52,7 +52,7 @@ test('goals_publish_progress & goals_list_progress enforce goal-scoped idempoten
       origin: { conversationId: goal.goalSessionId, runId },
     });
 
-  const issueKey = 'daily-reading:2026-12-23';
+  const issueKey = 'hh-horizon:2026-12-23';
 
   // Missing receipt lookup returns { item: null }
   const missing = await invoke(
@@ -115,7 +115,7 @@ test('goals_publish_progress & goals_list_progress enforce goal-scoped idempoten
     'goals_publish_progress',
     {
       ...payload,
-      idempotencyKey: 'daily-reading:2026-12-24',
+      idempotencyKey: 'hh-horizon:2026-12-24',
       dedupeEvidence: ['mem-1', 'mem-2'],
     },
     'run-5',

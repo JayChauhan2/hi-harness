@@ -94,15 +94,15 @@ const SAFE_NAMED_COLORS = new Set([
 ]);
 
 const ALLOWED_USER_CSS_COLORS = new Set([
-  '--dr-bg',
-  '--dr-surface',
-  '--dr-surface-alt',
-  '--dr-ink',
-  '--dr-ink-muted',
-  '--dr-accent',
-  '--dr-accent-soft',
-  '--dr-border',
-  '--dr-code-bg',
+  '--hz-bg',
+  '--hz-surface',
+  '--hz-surface-alt',
+  '--hz-ink',
+  '--hz-ink-muted',
+  '--hz-accent',
+  '--hz-accent-soft',
+  '--hz-border',
+  '--hz-code-bg',
 ]);
 
 const IMAGE_MIME_BY_EXT = {
@@ -912,7 +912,7 @@ async function validateUserCss(noteDir, userCssRel) {
     throw new RenderError(
       'ERR_UNSAFE_USER_CSS',
       userCssRel,
-      'User CSS may only contain a single :root { --dr-... } block.',
+      'User CSS may only contain a single :root { --hz-... } block.',
     );
   }
   const body = rootMatch[1];
@@ -945,36 +945,36 @@ async function validateUserCss(noteDir, userCssRel) {
           `Invalid color value "${val}" for ${prop}.`,
         );
       }
-    } else if (prop === '--dr-measure') {
+    } else if (prop === '--hz-measure') {
       const m = /^(\d+(?:\.\d+)?)(ch|px)$/.exec(val);
       const n = m ? Number(m[1]) : NaN;
       if (!m || (m[2] === 'ch' && (n < 45 || n > 80)) || (m[2] === 'px' && (n < 520 || n > 860))) {
         throw new RenderError(
           'ERR_UNSAFE_USER_CSS',
           `${userCssRel} (${prop})`,
-          `Unsafe --dr-measure value "${val}".`,
+          `Unsafe --hz-measure value "${val}".`,
         );
       }
-    } else if (prop === '--dr-radius') {
+    } else if (prop === '--hz-radius') {
       const m = /^(\d+(?:\.\d+)?)(px|rem)$/.exec(val);
       const n = m ? Number(m[1]) : NaN;
       if (!m || (m[2] === 'px' && (n < 0 || n > 24)) || (m[2] === 'rem' && (n < 0 || n > 1.5))) {
         throw new RenderError(
           'ERR_UNSAFE_USER_CSS',
           `${userCssRel} (${prop})`,
-          `Unsafe --dr-radius value "${val}".`,
+          `Unsafe --hz-radius value "${val}".`,
         );
       }
-    } else if (prop === '--dr-line-height') {
+    } else if (prop === '--hz-line-height') {
       const n = Number(val);
       if (!isFiniteNumber(val) || n < 1.3 || n > 2.2) {
         throw new RenderError(
           'ERR_UNSAFE_USER_CSS',
           `${userCssRel} (${prop})`,
-          `Unsafe --dr-line-height value "${val}".`,
+          `Unsafe --hz-line-height value "${val}".`,
         );
       }
-    } else if (prop === '--dr-font-size') {
+    } else if (prop === '--hz-font-size') {
       const m = /^(\d+(?:\.\d+)?)(px|rem)$/.exec(val);
       const n = m ? Number(m[1]) : NaN;
       if (
@@ -985,14 +985,14 @@ async function validateUserCss(noteDir, userCssRel) {
         throw new RenderError(
           'ERR_UNSAFE_USER_CSS',
           `${userCssRel} (${prop})`,
-          `Unsafe --dr-font-size value "${val}".`,
+          `Unsafe --hz-font-size value "${val}".`,
         );
       }
     } else {
       throw new RenderError(
         'ERR_UNSAFE_USER_CSS',
         `${userCssRel} (${prop})`,
-        `CSS property "${prop}" is not in the allowed --dr-* custom property allowlist.`,
+        `CSS property "${prop}" is not in the allowed --hz-* custom property allowlist.`,
       );
     }
     safeDecls.push(`  ${prop}: ${val};`);
@@ -1309,7 +1309,7 @@ function serializeHtmlNode(node, leadNode, heroFigureNode) {
   if (node.ns === 'svg') return serializeSvgNode(node);
 
   if (node.name === 'cite') {
-    return `<cite class="dr-cite">[${node.resolvedCitationNum}]</cite>`;
+    return `<cite class="hz-cite">[${node.resolvedCitationNum}]</cite>`;
   }
   if (node.name === 'img') {
     return `<img src="${escapeHtml(node.resolvedSrc)}" alt="${escapeHtml(node.resolvedAlt)}" />`;
@@ -1317,13 +1317,13 @@ function serializeHtmlNode(node, leadNode, heroFigureNode) {
 
   const inner = node.children.map((c) => serializeHtmlNode(c, leadNode, heroFigureNode)).join('');
   if (node === leadNode) {
-    return `<p class="dr-lead">${inner}</p>`;
+    return `<p class="hz-lead">${inner}</p>`;
   }
   if (node === heroFigureNode) {
-    return `<figure class="dr-hero">${inner}</figure>`;
+    return `<figure class="hz-hero">${inner}</figure>`;
   }
   if (node.name === 'table') {
-    return `<div class="dr-table-wrap"><table>${inner}</table></div>`;
+    return `<div class="hz-table-wrap"><table>${inner}</table></div>`;
   }
   if (node.name === 'th' || node.name === 'td') {
     const attrStr = Object.entries(node.attrs)
@@ -1340,13 +1340,13 @@ function renderMasthead(meta) {
     meta.slot === 'news'
       ? isZh
         ? '高价值资讯'
-        : 'Daily Brief'
+        : 'Horizon Brief'
       : isZh
         ? '深度洞见'
         : 'Deep Insight';
   const dateText = (meta.publishedDate ?? meta.issueId).trim();
   const parts = [
-    `<span class="dr-slot-badge">${escapeHtml(slotLabel)}</span>`,
+    `<span class="hz-slot-badge">${escapeHtml(slotLabel)}</span>`,
     `<span>${escapeHtml(dateText)}</span>`,
   ];
   if (
@@ -1357,16 +1357,16 @@ function renderMasthead(meta) {
     const minLabel = isZh
       ? `约 ${Math.round(meta.readingMinutes)} 分钟阅读`
       : `${Math.round(meta.readingMinutes)} min read`;
-    parts.push(`<span class="dr-meta-sep">·</span><span>${escapeHtml(minLabel)}</span>`);
+    parts.push(`<span class="hz-meta-sep">·</span><span>${escapeHtml(minLabel)}</span>`);
   }
-  return `<header class="dr-masthead">${parts.join('')}</header>`;
+  return `<header class="hz-masthead">${parts.join('')}</header>`;
 }
 
 function renderCoverageNote(meta) {
   if (typeof meta.coverageNote !== 'string' || !meta.coverageNote.trim()) return '';
   const isZh = meta.lang.toLowerCase().startsWith('zh');
   const label = isZh ? '来源覆盖说明' : 'Coverage Note';
-  return `<aside class="dr-coverage"><span class="dr-coverage-label">${escapeHtml(label)}</span>${escapeHtml(meta.coverageNote.trim())}</aside>`;
+  return `<aside class="hz-coverage"><span class="hz-coverage-label">${escapeHtml(label)}</span>${escapeHtml(meta.coverageNote.trim())}</aside>`;
 }
 
 function renderReferencesFooter(citations, meta) {
@@ -1377,11 +1377,11 @@ function renderReferencesFooter(citations, meta) {
     .map((c) => {
       const metaPieces = [c.date, c.locator].filter(Boolean).join(' · ');
       const titlePart = c.title ? escapeHtml(c.title) : escapeHtml(c.url);
-      const metaHtml = metaPieces ? `<div class="dr-ref-meta">${escapeHtml(metaPieces)}</div>` : '';
-      return `<li class="dr-ref-item"><div class="dr-ref-head"><span class="dr-ref-num">[${c.num}]</span>${titlePart}</div>${metaHtml}<div class="dr-ref-url">${escapeHtml(c.url)}</div></li>`;
+      const metaHtml = metaPieces ? `<div class="hz-ref-meta">${escapeHtml(metaPieces)}</div>` : '';
+      return `<li class="hz-ref-item"><div class="hz-ref-head"><span class="hz-ref-num">[${c.num}]</span>${titlePart}</div>${metaHtml}<div class="hz-ref-url">${escapeHtml(c.url)}</div></li>`;
     })
     .join('\n');
-  return `<footer class="dr-references"><h2>${escapeHtml(heading)}</h2><ol class="dr-ref-list">${items}</ol></footer>`;
+  return `<footer class="hz-references"><h2>${escapeHtml(heading)}</h2><ol class="hz-ref-list">${items}</ol></footer>`;
 }
 
 // ---------- CLI Entry ----------
@@ -1501,8 +1501,8 @@ async function main() {
       '</style>',
       '</head>',
       '<body>',
-      '<main class="dr-page">',
-      `<article class="dr-article" data-register="${escapeHtml(register)}">`,
+      '<main class="hz-page">',
+      `<article class="hz-article" data-register="${escapeHtml(register)}">`,
       mastheadHtml,
       articleInner,
       coverageHtml,

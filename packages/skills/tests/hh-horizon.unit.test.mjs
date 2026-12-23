@@ -6,7 +6,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { enabledSkills, listSkills, readSkillDocument, readSkillFile } from '../dist/index.js';
 
-const skillDir = fileURLToPath(new URL('../builtin/daily-reading/', import.meta.url));
+const skillDir = fileURLToPath(new URL('../builtin/hh-horizon/', import.meta.url));
 
 async function listRelativeFiles(root, prefix = '') {
   const entries = await readdir(join(root, prefix), { withFileTypes: true });
@@ -22,24 +22,29 @@ async function listRelativeFiles(root, prefix = '') {
   return files.sort();
 }
 
-test('daily-reading built-in skill is discovered with valid metadata, assets, and trailing newlines', async (t) => {
-  const workspace = await mkdtemp(join(tmpdir(), 'hh-daily-reading-skill-'));
+test('hh-horizon built-in skill is discovered with valid metadata, assets, and trailing newlines', async (t) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'hh-horizon-skill-'));
   t.after(() => rm(workspace, { recursive: true, force: true }));
 
   const skills = await listSkills(workspace);
-  const dr = skills.find((item) => item.name === 'daily-reading');
-  assert.ok(dr, 'daily-reading must be registered as a built-in skill');
-  assert.equal(dr.source, 'builtin');
-  assert.ok(dr.description.length > 20);
-  assert.match(dr.contentHash, /^[a-f0-9]{64}$/);
+  const hz = skills.find((item) => item.name === 'hh-horizon');
+  assert.ok(hz, 'hh-horizon must be registered as a built-in skill');
+  assert.equal(hz.source, 'builtin');
+  assert.match(hz.description, /持续追踪多领域最新高价值资讯与深度洞见/);
+  assert.match(hz.description, /按需专题调研简报/);
+  assert.match(hz.contentHash, /^[a-f0-9]{64}$/);
 
   const enabled = await enabledSkills(workspace);
-  assert.ok(enabled.some((item) => item.name === 'daily-reading'));
+  assert.ok(enabled.some((item) => item.name === 'hh-horizon'));
 
-  const doc = await readSkillDocument(workspace, 'daily-reading', 'SKILL.md', {
+  const doc = await readSkillDocument(workspace, 'hh-horizon', 'SKILL.md', {
     source: 'builtin',
   });
   assert.equal(doc.skillRoot, skillDir.replace(/\/$/, ''));
+  assert.doesNotMatch(doc.content, /--dr-|\.dr-/);
+  assert.match(doc.content, /视野与洞见报告（`hh-horizon`）/);
+  assert.match(doc.content, /hh-horizon:<issueId>/);
+  assert.match(doc.content, /<YYYY-MM-DD>-<slug>/);
   assert.match(doc.content, /goals_publish_progress/);
   assert.match(doc.content, /goals_list_progress/);
   assert.match(doc.content, /goals_notify/);
@@ -55,8 +60,8 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(doc.content, /打破一个认知边界或盲区/);
   assert.match(doc.content, /cold_start_insufficient_user_context/);
   assert.match(doc.content, /fetch-image\.mjs/);
-  assert.match(doc.content, /note\/issues\/<YYYY-MM-DD>-cover\.<ext>/);
-  assert.match(doc.content, /\.dr-hero/);
+  assert.match(doc.content, /note\/issues\/<issueId>-cover\.<ext>/);
+  assert.match(doc.content, /\.hz-hero/);
   assert.match(doc.content, /目标 3 条/);
   assert.match(doc.content, /至少 2 条不同事件/);
   assert.match(doc.content, /类比失效边界/);
@@ -67,20 +72,17 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
 
   // Editorial layout playbook checks (hero banner, fetch-image.mjs, 800 KiB budget)
-  const layoutMd = await readSkillFile(
-    workspace,
-    'daily-reading',
-    'playbooks/editorial-layout.md',
-    {
-      source: 'builtin',
-    },
-  );
+  const layoutMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/editorial-layout.md', {
+    source: 'builtin',
+  });
   assert.match(layoutMd, /fetch-image\.mjs/);
-  assert.match(layoutMd, /\.dr-hero/);
+  assert.match(layoutMd, /\.hz-hero/);
+  assert.match(layoutMd, /--hz-bg/);
+  assert.doesNotMatch(layoutMd, /--dr-|\.dr-/);
   assert.match(layoutMd, /800 KiB/);
 
   // Freshness, RSS-first / browser-assisted no-scraper discipline, 6-domain catalog, expansion portals, and T2 append slot in sources.md
-  const sourcesMd = await readSkillFile(workspace, 'daily-reading', 'sources.md', {
+  const sourcesMd = await readSkillFile(workspace, 'hh-horizon', 'sources.md', {
     source: 'builtin',
   });
   assert.match(sourcesMd, /获取方式优先级/);
@@ -158,7 +160,7 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);
 
   // Binary 1/0 reader-first QA gates (N1-N3, M1, C1-C2) + purpose/cold-start + visuals/cover + preserved schema
-  const qaMd = await readSkillFile(workspace, 'daily-reading', 'playbooks/qa-review.md', {
+  const qaMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/qa-review.md', {
     source: 'builtin',
   });
   assert.match(qaMd, /先遮住附件/);
@@ -168,7 +170,8 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(qaMd, /cold_start_insufficient_user_context/);
   assert.match(qaMd, /打破了哪个认知边界\/盲区/);
   assert.match(qaMd, /goals_publish_progress\.cover/);
-  assert.match(qaMd, /\.dr-hero/);
+  assert.match(qaMd, /\.hz-hero/);
+  assert.doesNotMatch(qaMd, /--dr-|\.dr-/);
   assert.match(qaMd, /≤ 800 KiB/);
   assert.match(qaMd, /禁止平均分抵消/);
   assert.match(qaMd, /绝不把同会话自评当成人类喜欢的证据/);
@@ -195,8 +198,13 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   ];
 
   for (const rel of requiredFiles) {
-    const content = await readSkillFile(workspace, 'daily-reading', rel, { source: 'builtin' });
+    const content = await readSkillFile(workspace, 'hh-horizon', rel, { source: 'builtin' });
     assert.ok(content.length > 0, `${rel} must be non-empty`);
+    assert.doesNotMatch(
+      content,
+      /--dr-|\.dr-/,
+      `${rel} must not contain stale dr- CSS classes or tokens`,
+    );
   }
 
   // Every base .md file must end with a trailing newline for safe .append overlays.

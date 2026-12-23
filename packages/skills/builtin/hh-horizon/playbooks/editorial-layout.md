@@ -23,7 +23,7 @@
 <article data-register="brief">
   <h1>主标题（非空，直接点出核心判断）</h1>
   <p>导语段落（非空，2–3 句概括核心发现与阅读价值）</p>
-  <!-- 可选：至多 1 个顶层整篇头图，必须紧跟在导语 <p> 之后、首个 <section> 之前，自动渲染为 .dr-hero -->
+  <!-- 可选：至多 1 个顶层整篇头图，必须紧跟在导语 <p> 之后、首个 <section> 之前，自动渲染为 .hz-hero -->
   <figure>
     <img data-local-src="note/drafts/2026-12-23/hero.jpg" alt="头图关键信息描述" />
     <figcaption>头图说明（来源：一手原文名称）</figcaption>
@@ -41,7 +41,7 @@
 ### 允许的 HTML 正文标签与属性
 
 - 根容器：`<article data-register="brief|method|editorial|field-notes">`（全文件仅允许这一个根元素）。
-- 顶层子元素顺序：必须是 `<h1>` → 导语 `<p>` → 可选的**至多 1 个顶层 `<figure>`（头图 `.dr-hero`）** → 至少 1 个 `<section>`；禁止在导语 `<p>` 之前或 `<section>` 之后放顶层 `<figure>`；每个 `<section>` 必须以 `<h2>` 开头，不可嵌套 `<section>`。
+- 顶层子元素顺序：必须是 `<h1>` → 导语 `<p>` → 可选的**至多 1 个顶层 `<figure>`（头图 `.hz-hero`）** → 至少 1 个 `<section>`；禁止在导语 `<p>` 之前或 `<section>` 之后放顶层 `<figure>`；每个 `<section>` 必须以 `<h2>` 开头，不可嵌套 `<section>`。
 - 正文允许标签：`h2, h3, p, strong, em, code, ul, ol, li, blockquote, figure, figcaption, table, thead, tbody, tr, th, td, cite`（以及 `<figure>` 内的 `<img data-local-src="..." alt="..." />`）。
 - 属性限制：
   - `article`：仅允许 `data-register`。
@@ -88,7 +88,7 @@
 ## 4. 视觉配图策略：原文图片抓取压缩（`fetch-image.mjs`）与内联 `<svg>`
 
 - **栏目配图分工**：
-  - **`news`**：优先采用一手原文的真实配图（照片、官方架构图、基准/数据图）——**1 张顶层整篇头图 `.dr-hero` + 其余各条尽量各配 1 张不同原文图**（同一张图不重复放进头图和正文），难懂概念拆解配 1 幅纯静态内联 `<svg>`。
+  - **`news`**：优先采用一手原文的真实配图（照片、官方架构图、基准/数据图）——**1 张顶层整篇头图 `.hz-hero` + 其余各条尽量各配 1 张不同原文图**（同一张图不重复放进头图和正文），难懂概念拆解配 1 幅纯静态内联 `<svg>`。
   - **`method`（深度洞见）**：以清晰纯静态内联 `<svg>` 结构/因果拆解图 + 对照 `<table>` 为主；仅当存在真正增强洞见理解的真实案例配图时再嵌入本地图。
 
 ### 原文图片安全抓取与压缩（`fetch-image.mjs`，须在 T2 锁前运行）
@@ -99,16 +99,16 @@
 # 1) HTML 内嵌图（默认预算：宽度 <= 960px，体积 <= 110 KiB）
 node "<skill-root>/scripts/fetch-image.mjs" \
   --url "https://example.org/article/figure.jpg" \
-  --out "note/drafts/<YYYY-MM-DD>/img-1.jpg" \
+  --out "note/drafts/<issueId>/img-1.jpg" \
   --dir . \
-  --issue-id "<YYYY-MM-DD>"
+  --issue-id "<issueId>"
 
 # 2) 动态 Feed 封面头图（高清预算：宽度 <= 1280px，体积 <= 250 KiB，存入持久化 issues/ 路径）
 node "<skill-root>/scripts/fetch-image.mjs" \
   --url "https://example.org/article/hero.jpg" \
-  --out "note/issues/<YYYY-MM-DD>-cover.jpg" \
+  --out "note/issues/<issueId>-cover.jpg" \
   --dir . \
-  --issue-id "<YYYY-MM-DD>" \
+  --issue-id "<issueId>" \
   --max-width 1280 \
   --max-bytes 250000
 ```
@@ -131,9 +131,9 @@ node "<skill-root>/scripts/fetch-image.mjs" \
 
 ```sh
 node "<skill-root>/scripts/render-html.mjs" \
-  --src "note/drafts/<YYYY-MM-DD>/<slot>.src.html" \
-  --meta "note/drafts/<YYYY-MM-DD>/<slot>.meta.json" \
-  --out "note/drafts/<YYYY-MM-DD>/<slot>.html" \
+  --src "note/drafts/<issueId>/<slot>.src.html" \
+  --meta "note/drafts/<issueId>/<slot>.meta.json" \
+  --out "note/drafts/<issueId>/<slot>.html" \
   --note-dir "note"
 ```
 
@@ -147,5 +147,5 @@ node "<skill-root>/scripts/render-html.mjs" \
 
 当用户长期明确要求调整配色、字体大小、行高或版心宽度时：
 
-1. 仅允许编写单个 `:root { ... }` 块，且只包含白名单 CSS 变量：`--dr-bg`, `--dr-surface`, `--dr-surface-alt`, `--dr-ink`, `--dr-ink-muted`, `--dr-accent`, `--dr-accent-soft`, `--dr-border`, `--dr-code-bg`, `--dr-measure`, `--dr-radius`, `--dr-line-height`, `--dr-font-size`（严禁 `@import`、`url(`、其他选择器或任意属性）。
+1. 仅允许编写单个 `:root { ... }` 块，且只包含白名单 CSS 变量：`--hz-bg`, `--hz-surface`, `--hz-surface-alt`, `--hz-ink`, `--hz-ink-muted`, `--hz-accent`, `--hz-accent-soft`, `--hz-border`, `--hz-code-bg`, `--hz-measure`, `--hz-radius`, `--hz-line-height`, `--hz-font-size`（严禁 `@import`、`url(`、其他选择器或任意属性）。
 2. 先向用户展示 Spec Diff（新增模板文件 + `preferences.md` 中 `key: template, value: templates/<name>.css`），确认后再落盘。

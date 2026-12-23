@@ -21,10 +21,10 @@ import {
   parseImageDimensions,
   sniffImageMime,
   validateImageUrl,
-} from '../builtin/daily-reading/scripts/fetch-image.mjs';
+} from '../builtin/hh-horizon/scripts/fetch-image.mjs';
 
 const fetchImageScript = fileURLToPath(
-  new URL('../builtin/daily-reading/scripts/fetch-image.mjs', import.meta.url),
+  new URL('../builtin/hh-horizon/scripts/fetch-image.mjs', import.meta.url),
 );
 
 function crc32(buf) {
@@ -143,7 +143,7 @@ test('isPrivateIp and validateImageUrl block SSRF IPs, non-HTTPS, credentials, a
 });
 
 test('fetchImage blocks immediately on T2 internalStart lock before any DNS or HTTP call', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-fetch-t2-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-t2-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note'), { recursive: true });
   await writeFile(
@@ -207,7 +207,7 @@ test('fetchImage blocks immediately on T2 internalStart lock before any DNS or H
 });
 
 test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, tiny icons, and path/symlink escapes', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-fetch-sec-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-sec-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
 
@@ -287,7 +287,7 @@ test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, t
   );
 
   // 5) Path traversal and symlink escape on --out rejected
-  const outsideDir = await mkdtemp(join(tmpdir(), 'dr-fetch-outside-'));
+  const outsideDir = await mkdtemp(join(tmpdir(), 'hz-fetch-outside-'));
   t.after(() => rm(outsideDir, { recursive: true, force: true }));
   await symlink(outsideDir, join(dir, 'note', 'drafts', 'escape-dir'));
 
@@ -307,7 +307,7 @@ test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, t
 });
 
 test('fetchImage saves fitting PNG directly and resizes/compresses large PNG to JPEG <= maxBytes via sips', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-fetch-ok-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-ok-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   // Fast path: 640x360 smooth PNG fits under 110 KiB & 960px width

@@ -1440,7 +1440,7 @@ async function loadBuiltinSources(jsonPath) {
   return parsed;
 }
 
-const DEFAULT_INDEX_MD = `# Daily Reading Notes
+const DEFAULT_INDEX_MD = `# Horizon Notes
 
 - [preferences.md](preferences.md): Living content preferences Spec (rules, exclusions, sourceMode, template pointer)
 - [sources.md](sources.md): Living sources Spec (confirmed, discovered, blocked)

@@ -216,7 +216,7 @@ export const goalToolInputs = {
         '仅用于当前运行的目标内的记忆洞察。从本轮同一次 memory_search_local 的结果中原样选出 2–4 个：返回了 sourceKey 时必须带上它，其余为支撑结论的候选 memoryId；publishable 为 false 的候选不能使用。宿主只接受本轮发给本目标的标识，生成记忆在发布时仍须是查询时的版本，否则返回 evidence_not_issued。同一组标识重复命中只记录一次，顺序无关。另用 evidenceRefs 提供可核对的来源。不要设置 force。',
       ),
     idempotencyKey: progressIdempotencyKey.describe(
-      '可选的按目标隔离的跨轮幂等键（1–128 字符，如 daily-reading:2026-12-23）；不可与 dedupeEvidence 同时传入。相同键与相同载荷重放返回已发布回执，载荷变化返回 conflict。',
+      '可选的按目标隔离的跨轮幂等键（1–128 字符，如 hh-horizon:2026-12-23）；不可与 dedupeEvidence 同时传入。相同键与相同载荷重放返回已发布回执，载荷变化返回 conflict。',
     ),
     card: z
       .strictObject({

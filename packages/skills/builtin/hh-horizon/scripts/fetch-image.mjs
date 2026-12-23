@@ -857,7 +857,7 @@ async function main() {
     if (!flags.url || !flags.out || !flags['issue-id']) {
       throw new FetchImageError(
         'ERR_INVALID_ARGS',
-        'Required flags: --url <https://...> --out <rel-path> --issue-id <YYYY-MM-DD>',
+        'Required flags: --url <https://...> --out <rel-path> --issue-id <issueId>',
       );
     }
     const result = await fetchImage({

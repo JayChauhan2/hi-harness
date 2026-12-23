@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const ledgerScript = fileURLToPath(
-  new URL('../builtin/daily-reading/scripts/ledger.mjs', import.meta.url),
+  new URL('../builtin/hh-horizon/scripts/ledger.mjs', import.meta.url),
 );
 
 function runLedger(args) {
@@ -27,7 +27,7 @@ function runLedger(args) {
 }
 
 test('ledger init creates missing files and never overwrites existing or corrupt files', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-init-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-init-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
 
   const first = runLedger(['init', '--dir', dir]);
@@ -40,6 +40,7 @@ test('ledger init creates missing files and never overwrites existing or corrupt
     'note/sources.md',
   ]);
   assert.deepEqual(first.json.existing, []);
+  assert.match(await readFile(join(dir, 'note', 'index.md'), 'utf8'), /^# Horizon Notes\n/);
 
   // Corrupt preferences.md intentionally and verify init does NOT overwrite it.
   const corruptBytes = 'NOT VALID YAML FRONTMATTER\n';
@@ -52,7 +53,7 @@ test('ledger init creates missing files and never overwrites existing or corrupt
 });
 
 test('ledger enforces source precedence (blocked > confirmed > builtin > discovered) and confirmedOnly mode', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-prec-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-prec-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 
@@ -184,7 +185,7 @@ test('ledger enforces source precedence (blocked > confirmed > builtin > discove
 });
 
 test('ledger handles discovered promotion, 2-noDelta demotion, 3-noDelta and 30-day calendar retirement', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-disc-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-disc-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 
@@ -362,7 +363,7 @@ test('ledger handles discovered promotion, 2-noDelta demotion, 3-noDelta and 30-
 });
 
 test('ledger auto-blocks 410/gone across 2 distinct issues with 30-day recheck, while user blocks never clear', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-gone-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-gone-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 
@@ -485,7 +486,7 @@ test('ledger auto-blocks 410/gone across 2 distinct issues with 30-day recheck, 
 });
 
 test('ledger rejects signed URLs, fragments, credentials, and unsafe template paths', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-validate-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-validate-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 
@@ -543,7 +544,7 @@ test('ledger rejects signed URLs, fragments, credentials, and unsafe template pa
 });
 
 test('ledger fails loudly on corrupt files without modifying original bytes', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-corrupt-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-corrupt-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 
@@ -589,7 +590,7 @@ test('ledger fails loudly on corrupt files without modifying original bytes', as
 });
 
 test('ledger supports internalStart external lock, idempotent append, lookup normalization, Q&A tracking, and human notes preservation', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-flow-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-flow-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 
@@ -791,7 +792,7 @@ test('ledger supports internalStart external lock, idempotent append, lookup nor
 });
 
 test('ledger computeActivePreferences does not duplicate scope=all instructions while preserving slot inheritance order', async (t) => {
-  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-pref-dedup-'));
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-pref-dedup-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   assert.equal(runLedger(['init', '--dir', dir]).status, 0);
 

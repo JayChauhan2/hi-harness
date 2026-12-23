@@ -35,14 +35,14 @@ test('builtin and workspace skills merge; builtin takes priority; invalid entrie
   assert.deepEqual(
     (await listSkills(workspace)).map((s) => [s.name, s.source]),
     [
-      ['daily-reading', 'builtin'],
       ['hh-goal', 'builtin'],
+      ['hh-horizon', 'builtin'],
       ['hh-theme-builder', 'builtin'],
       ['hh-troubleshoot', 'builtin'],
     ],
   );
-  const dailyReading = (await listSkills(workspace)).find((s) => s.name === 'daily-reading');
   const builtin = (await listSkills(workspace)).find((s) => s.name === 'hh-goal');
+  const horizon = (await listSkills(workspace)).find((s) => s.name === 'hh-horizon');
   const builder = (await listSkills(workspace)).find((s) => s.name === 'hh-theme-builder');
   const troubleshoot = (await listSkills(workspace)).find((s) => s.name === 'hh-troubleshoot');
   await skill(workspace, 'hh-goal', 'mine');
@@ -53,8 +53,8 @@ test('builtin and workspace skills merge; builtin takes priority; invalid entrie
   assert.deepEqual(
     skills.map((s) => [s.name, s.source, s.description]),
     [
-      ['daily-reading', 'builtin', dailyReading.description],
       ['hh-goal', 'builtin', builtin.description],
+      ['hh-horizon', 'builtin', horizon.description],
       ['hh-theme-builder', 'builtin', builder.description],
       ['hh-troubleshoot', 'builtin', troubleshoot.description],
       ['notes', 'workspace', 'take notes'],
@@ -63,7 +63,7 @@ test('builtin and workspace skills merge; builtin takes priority; invalid entrie
   await writeFile(join(workspace, 'skills.json'), JSON.stringify({ disabled: ['notes'] }));
   assert.deepEqual(
     (await enabledSkills(workspace)).map((s) => s.name),
-    ['daily-reading', 'hh-goal', 'hh-theme-builder', 'hh-troubleshoot'],
+    ['hh-goal', 'hh-horizon', 'hh-theme-builder', 'hh-troubleshoot'],
   );
   await assert.rejects(readSkillFile(workspace, 'notes'), { code: 'skill_not_found' });
 });
@@ -209,8 +209,8 @@ test('placing skills replaces the target with copies and drops links', async (t)
   await placeSkills(target, await enabledSkills(workspace));
   assert.match(await readFile(join(target, 'hh-goal', 'SKILL.md'), 'utf8'), /name: hh-goal/);
   await placedNames(target, [
-    'daily-reading',
     'hh-goal',
+    'hh-horizon',
     'hh-theme-builder',
     'hh-troubleshoot',
     'notes',
@@ -224,8 +224,8 @@ test('placing skills replaces the target with copies and drops links', async (t)
       const second = join(workspace, 'other-placement');
       await placeSkills(second, await enabledSkills(workspace));
       await placedNames(second, [
-        'daily-reading',
         'hh-goal',
+        'hh-horizon',
         'hh-theme-builder',
         'hh-troubleshoot',
         'notes',
