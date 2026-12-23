@@ -49,15 +49,35 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /goals_list_progress/);
   assert.match(doc.content, /goals_notify/);
   assert.match(doc.content, /goals_advance/);
+  assert.match(doc.content, /playbooks\/deep-insight\.md/);
   assert.match(doc.content, /playbooks\/qa-review\.md/);
   assert.match(doc.content, /playbooks\/editorial-layout\.md/);
   assert.match(doc.content, /playbooks\/first-run\.md/);
   assert.match(doc.content, /hh-goal\/playbooks\/delegate\.md/);
   assert.match(doc.content, /internalStart/);
 
-  // Content-quality contracts in SKILL.md (purpose-first, cold-start method skip, visuals/hero/cover, news digest, Feed card)
+  // Keep SKILL.md concise via progressive disclosure (~120-145 lines)
+  const skillLineCount = doc.content.trimEnd().split('\n').length;
+  assert.ok(
+    skillLineCount <= 145,
+    `SKILL.md should stay tight via progressive disclosure (<= 145 lines), got ${skillLineCount} lines`,
+  );
+
+  // Content-quality contracts in SKILL.md (purpose-first, verification caution, ADHD rhythm, anti-AI-fluff, zero floating concepts, no obscure metaphors, historical dedupe for news+method, ZPD, steelmanning, visuals/hero/cover, news digest, Feed card)
   assert.match(doc.content, /目的先行与认知破界北极星/);
   assert.match(doc.content, /打破一个认知边界或盲区/);
+  assert.match(doc.content, /信息复核与克制谨慎/);
+  assert.match(doc.content, /禁悬空概念/);
+  assert.match(doc.content, /反晦涩比喻/);
+  assert.match(doc.content, /ADHD/);
+  assert.match(doc.content, /反 AI 套话/);
+  assert.match(doc.content, /在当今时代/);
+  assert.match(doc.content, /单段控制在 2–4 句/);
+  assert.match(doc.content, /ledger\.mjs lookup --dir \. --event-key <key> --url <url> --topic/);
+  assert.match(doc.content, /priorId/);
+  assert.match(doc.content, /delta/);
+  assert.match(doc.content, /最近发展区（ZPD）/);
+  assert.match(doc.content, /双向钢人论证/);
   assert.match(doc.content, /cold_start_insufficient_user_context/);
   assert.match(doc.content, /fetch-image\.mjs/);
   assert.match(doc.content, /note\/issues\/<issueId>-cover\.<ext>/);
@@ -70,6 +90,32 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /建议 30 字内/);
   assert.match(doc.content, /首屏禁区/);
   assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
+
+  // Dedicated deep-insight playbook checks (concise <= 90 lines, ZPD, decoupling, historical lookup, steelmanning, implicit assumptions, core variables, SEP, ADHD rhythm, anti-obscure metaphors, anti-AI-fluff)
+  const deepInsightMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/deep-insight.md', {
+    source: 'builtin',
+  });
+  const deepInsightLines = deepInsightMd.trimEnd().split('\n').length;
+  assert.ok(
+    deepInsightLines <= 90,
+    `playbooks/deep-insight.md should stay concise (<= 90 lines), got ${deepInsightLines} lines`,
+  );
+  assert.match(deepInsightMd, /与 `news` 彻底解耦/);
+  assert.match(deepInsightMd, /最近发展区（ZPD/);
+  assert.match(deepInsightMd, /cold_start_insufficient_user_context/);
+  assert.match(deepInsightMd, /ledger\.mjs" lookup --dir \. --event-key <key> --url <url> --topic/);
+  assert.match(deepInsightMd, /priorId/);
+  assert.match(deepInsightMd, /delta/);
+  assert.match(deepInsightMd, /隐含假设/);
+  assert.match(deepInsightMd, /双向钢人论证/);
+  assert.match(deepInsightMd, /1–2 个核心变量/);
+  assert.match(deepInsightMd, /https:\/\/plato\.stanford\.edu\//);
+  assert.match(deepInsightMd, /ADHD/);
+  assert.match(deepInsightMd, /禁止悬空概念|禁悬空概念/);
+  assert.match(deepInsightMd, /严禁晦涩比喻|晦涩难懂的比喻/);
+  assert.match(deepInsightMd, /反 AI 模板腔|反 AI 套话/);
+  assert.match(deepInsightMd, /2–4 句/);
+  assert.doesNotMatch(deepInsightMd, /--dr-|\.dr-/);
 
   // Editorial layout playbook checks (hero banner, fetch-image.mjs, 800 KiB budget)
   const layoutMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/editorial-layout.md', {
@@ -85,6 +131,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   const sourcesMd = await readSkillFile(workspace, 'hh-horizon', 'sources.md', {
     source: 'builtin',
   });
+  assert.match(sourcesMd, /中英文双语源兼备与按语言偏好侧重/);
+  assert.match(sourcesMd, /中文读者（`zh-\*`）/);
+  assert.match(sourcesMd, /英文读者（`en-\*`）/);
   assert.match(sourcesMd, /获取方式优先级/);
   assert.match(sourcesMd, /RSS \/ Atom XML/);
   assert.match(sourcesMd, /ego-browser/);
@@ -136,7 +185,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     'https://xueqiu.com/hots/topic/rss',
     'https://www.cnbc.com/id/100727362/device/rss/rss.html',
     'https://feeds.bbci.co.uk/news/business/rss.xml',
-    // 6) 科学、人文、思维与跨界视野
+    // 6) 科学、人文、哲学与跨界视野
+    'https://plato.stanford.edu/rss/sep.xml',
     'https://www.quantamagazine.org/feed/',
     'https://aeon.co/feed.rss',
     'https://fs.blog/feed/',
@@ -169,6 +219,20 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   }
   assert.match(qaMd, /cold_start_insufficient_user_context/);
   assert.match(qaMd, /打破了哪个认知边界\/盲区/);
+  assert.match(qaMd, /时效与复核谨慎/);
+  assert.match(qaMd, /热点覆盖、双语匹配与防重/);
+  assert.match(qaMd, /语言偏好/);
+  assert.match(qaMd, /ledger\.mjs lookup/);
+  assert.match(qaMd, /priorId/);
+  assert.match(qaMd, /delta/);
+  assert.match(qaMd, /ZPD/);
+  assert.match(qaMd, /双向钢人论证/);
+  assert.match(qaMd, /SEP/);
+  assert.match(qaMd, /ADHD 扫读测试/);
+  assert.match(qaMd, /零悬空概念/);
+  assert.match(qaMd, /反晦涩比喻/);
+  assert.match(qaMd, /反 AI 套话与高密度表达/);
+  assert.match(qaMd, /AI 模板腔/);
   assert.match(qaMd, /goals_publish_progress\.cover/);
   assert.match(qaMd, /\.hz-hero/);
   assert.doesNotMatch(qaMd, /--dr-|\.dr-/);
@@ -184,6 +248,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   const requiredFiles = [
     'SKILL.md',
     'sources.md',
+    'playbooks/deep-insight.md',
     'playbooks/editorial-layout.md',
     'playbooks/first-run.md',
     'playbooks/qa-review.md',
@@ -210,7 +275,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   // Every base .md file must end with a trailing newline for safe .append overlays.
   const allFiles = await listRelativeFiles(skillDir);
   const mdFiles = allFiles.filter((file) => file.endsWith('.md'));
-  assert.ok(mdFiles.length >= 5);
+  assert.ok(mdFiles.length >= 6);
   for (const mdFile of mdFiles) {
     const raw = await readFile(join(skillDir, mdFile), 'utf8');
     assert.ok(raw.endsWith('\n'), `${mdFile} must end with a trailing newline`);

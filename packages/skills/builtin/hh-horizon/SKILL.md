@@ -1,162 +1,93 @@
 ---
 name: hh-horizon
-description: 持续追踪多领域最新高价值资讯与深度洞见，输出图文并茂的离线精编报告，并通过活的内容 Spec 与用户共同成长、拓宽认知边界。适用于定时前沿精选/行业动态、按需专题调研简报、信源与品味管理及报告追问；内置 6 领域官方 RSS 源池、一手原文核验、原文配图抓取压缩、杂志风静态 HTML 编译、独立质量审稿与动态/主聊双通道交付。
+description: 持续追踪多领域最新高价值资讯与深度洞见，输出图文并茂、结构清晰易读的离线精编报告，并通过活的内容 Spec 与最近发展区（ZPD）选材同用户共同成长、拓宽认知边界。适用于定时前沿精选/行业动态、按需专题调研简报、信源与品味管理及报告追问；内置 6 领域中英文官方 RSS 源池、一手原文交叉核验、原文配图抓取压缩、杂志风静态 HTML 编译、独立质量审稿与动态/主聊双通道交付。
 ---
 
 # 视野与洞见报告（`hh-horizon`）
 
-本技能实现 **Spec-Driven Knowledge Production（规范驱动的个人知识生产闭环）**。**运行节奏由调用方 Goal 的定时计划或按需调研请求决定**（既支持每日/每周等周期性前沿精选，也支持按需专题调研简报）：周期期号 `<issueId>` 默认取 `<YYYY-MM-DD>`，按需专题简报取 `<YYYY-MM-DD>-<slug>`；动态幂等键统一为 `hh-horizon:<issueId>`。工作区位于当前 Goal 目录 `note/` 下，所有脚本通过 `node "<skill-root>/scripts/<name>.mjs"` 运行，**只写当前 Goal 目录，绝不写入 `<skill-root>`**。
+本技能实现 **Spec-Driven Knowledge Production（规范驱动的个人知识生产闭环）**。**运行节奏由调用方 Goal 定时计划或按需调研请求决定**：周期期号 `<issueId>` 默认取 `<YYYY-MM-DD>`，按需专题简报取 `<YYYY-MM-DD>-<slug>`；动态幂等键统一为 `hh-horizon:<issueId>`。工作区位于当前 Goal 目录 `note/` 下，所有脚本经 `node "<skill-root>/scripts/<name>.mjs"` 运行，**只写当前 Goal 目录，绝不写入 `<skill-root>`**。
 
 ## 活的内容 Spec 与同步协议
 
-| 文件                                | 角色                                                                                      | 变更规则                                                                                                     |
-| ----------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `note/preferences.md`               | 活的内容 Spec（规则、关注域、禁区、`sourceMode`、模板指针）                               | **仅在用户明确确认 Spec Diff 后**经 `ledger.mjs set-preferences` 落盘，记录 `ref` 溯源，支持回滚             |
-| `note/sources.md`                   | 活的来源 Spec（`confirmed` / `discovered` / `blocked`）                                   | `confirmed` 与 `user` 屏蔽仅经用户确认写入；`discovered` 候选按台账表现自动晋升或淘汰；严禁存签名 URL 或令牌 |
-| `note/editions.jsonl`               | 追加式事实台账（`article`、`issue`、`coverage`、`internalStart`、`question`、`answered`） | 仅经 `ledger.mjs append` 原子追加；损坏时拒发并保留原文件不覆盖                                              |
-| `note/issues/<issueId>-<slot>.html` | 已发布的纯静态 HTML 成品（`news` / `method`）                                             | 动态附件保存路径引用而非副本，**发布后不可移动或删除**                                                       |
-| `note/issues/<issueId>-cover.<ext>` | 已发布的动态精选封面头图（由 `goals_publish_progress.cover` 引用）                        | 持久化封面路径引用，**发布后不可移动或删除**                                                                 |
-| `note/drafts/<issueId>/`            | 当期规划（`plan.json`）、语义草稿（`.src.html`）、`meta.json`、抓图草稿、卡片与质检记录   | 仅供生产与质检使用，不作为用户交付附件                                                                       |
-| `note/templates/<name>.css`         | 用户长期明确要求沉淀的自定义 CSS 变量覆盖文件                                             | 仅允许预定义 `:root { --hz-... }` 变量，需经 Spec Diff 确认后写入 `preferences.md`                           |
+| 文件                                | 角色                                                                                      | 变更规则                                                                             |
+| ----------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| `note/preferences.md`               | 活的内容 Spec（规则、关注域、禁区、`sourceMode`、模板指针）                               | **仅经用户确认 Spec Diff 后**经 `ledger.mjs set-preferences` 落盘，记 `ref` 可回滚   |
+| `note/sources.md`                   | 活的来源 Spec（`confirmed` / `discovered` / `blocked`）                                   | `confirmed` 与 `user` 屏蔽须用户确认；`discovered` 按台账自动优胜劣汰；禁存签名/令牌 |
+| `note/editions.jsonl`               | 追加式事实台账（`article`、`issue`、`coverage`、`internalStart`、`question`、`answered`） | 仅经 `ledger.mjs append` 原子追加；损坏时拒发并保留原文件不覆盖                      |
+| `note/issues/<issueId>-<slot>.html` | 已发布的纯静态 HTML 成品（`news` / `method`）                                             | 动态附件保存路径引用，**发布后不可移动或删除**                                       |
+| `note/issues/<issueId>-cover.<ext>` | 已发布的动态精选封面头图（由 `goals_publish_progress.cover` 引用）                        | 持久化封面路径引用，**发布后不可移动或删除**                                         |
+| `note/drafts/<issueId>/`            | 当期规划（`plan.json`）、草稿（`.src.html`）、`meta.json`、抓图、卡片与质检记录           | 仅供生产与质检使用，不作为交付附件                                                   |
+| `note/templates/<name>.css`         | 用户长期要求沉淀的自定义 CSS 变量覆盖文件                                                 | 仅允许 `:root { --hz-... }` 白名单变量，经 Spec Diff 确认后写入 `preferences.md`     |
 
-- **临时追问不改长期 Spec**：用户对某篇文章追问时，记录 `question` 事件并回复（跨会话则经 `goals_notify` 回复主聊），答复后记录 `answered` 事件，并将未闭环追问纳入下期选题上下文，**绝不擅自改写 `preferences.md` 或 `sources.md`**。
-- **长期品味变更必走 Spec Diff 确认**：当用户表达长期偏好、来源、版式或范围变化（如“以后少讲概念多讲落地坑”“这个专栏加入常看”“洞见报告改用对照表”）时，先向用户亮出最小 **Spec Diff（改哪条、原因、下期如何生效）**，待明确确认后再写入。
-- **定期轻量 Spec 复盘**：当连续多期追问集中在同一新方向或到达周期复盘节点时，发起一次简短 Spec 同步，汇总近期知识增量并提议增删关注方向，同样须经确认再落盘。
+- **临时追问不改长期 Spec**：用户追问或回复文末思考题时，记录 `question` / `answered` 并纳入下期选题与 ZPD 上下文，绝不擅改 `preferences.md` / `sources.md`。
+- **长期品味变更必走 Spec Diff 确认**：长期偏好、来源、版式或范围变化须先呈最小 **Spec Diff**，待用户明确确认后再落盘；连续多期聚焦新方向时可发起轻量 Spec 复盘同步。
 
-## 目的先行北极星与单期内容硬约束
+## 目的先行与通用写作质量铁律
 
-- **目的先行与认知破界北极星**：每一篇拟发布文章都必须有**清晰目的**——要么真正帮读者**打破一个认知边界或盲区**，要么提供**能直接用于当下工作与决策的高价值信息**。动笔前（阶段 1 `plan.json`）必须用**一句不含空话的话**写清「这篇打破了哪个认知误区/边界，或今天能直接帮到哪个决策/行动」；如果这句话空泛、套话或像教科书说教，直接放弃该篇，**绝不为了凑篇数发水稿**。
-- **单期至多 2 篇，独立把关、宁缺毋滥**：`news` 与 `method` 独立评估，允许缺篇或空刊，绝不编造事实；所有事实必须亲自读过一手原文，标明日期与局限，明确区分**观察 / 推断 / 演示**。
+- **目的先行与认知破界北极星**：每篇必须有清晰目的——真正帮读者**打破一个认知边界或盲区**，或提供**直接助力当下工作与决策的高价值信息**。阶段 1 必须用一句不含空话的话写清该目的，空泛或像教科书说教直接放弃；单期至多 2 篇，独立把关、宁缺毋滥，明确区分**观察 / 推断 / 演示**。
+- **信息复核与克制谨慎**：关键事实、数据、时间与因果必须回一手原文交叉复核；对单一二手披露或未独立复测结论保持谨慎并标明可信边界，**绝不脑补外推或夸大结论**。
+- **零前置直白表达 + 禁悬空概念 + 反晦涩比喻**：不了解熟悉度时一律从零前置直白讲起；任何陌生术语/缩写首次出现立刻用大白话讲清，优先借用用户熟知背景；**严禁为了显深度使用晦涩难懂的比喻或堆砌黑话**。
+- **ADHD 强逻辑节奏 + 反 AI 套话与高密度表达**：假设读者有 ADHD，每节须有清晰递进节奏（**1 句结论 → 1–2–3 逻辑展开 → 短段短句 + 自带信息量的小标题**）；**严禁 AI 模板腔与注水套话**（禁止「在当今时代」「值得注意的是」「综上所述」「引发广泛关注」「赋能/生态闭环」等空词、端水废话与机械排比）；能一句说清绝不拉长成三句，**单段控制在 2–4 句**，每句都要有事实、逻辑或判断增量，像懂行的一线同行写给朋友的干货简报而非教科书或公关稿。
 
-### 1. `news`：一篇多条精选（一手原文配图 + 头图 + 难懂概念讲透）
+## 双栏目定位、卡片与预算约束
 
-- **条数与排序**：**目标 3 条，至少 2 条不同事件，最多 4 条**（若用户在 Spec 或按需请求中明确指定单条深挖，沿用约定）。先交代最影响读者判断的一条，有足够价值再选一个跨领域亮点。
-- **单条结构（短标题 + 两句话）**：
-  1. **第一句**：讲清**谁在何时改变了什么**，并就近给出可核验的一手出处 `<cite>`；
-  2. **第二句**：讲清这会改变**谁的哪个判断**（若为推断须写清前提条件，**禁止只写“值得关注”“影响深远”等空话**）。
-- **概念拆解**：从本期事件中挑出 **1 个最难懂又直接影响判断的概念**，用 **1 个熟悉类比 + 1 个具体例子 + 1 句类比失效边界**讲透（配纯静态内联 `<svg>` 辅助理解）。
-- **原文配图与整篇头图目标**：
-  1. **每条资讯尽量配 1 张相关图**：在阅读公开 T0/T1 一手原文期间（**严格在写入任何 T2 `internalStart` 锁之前**），筛选原文高价值视觉素材（真实新闻/现场照片、官方架构图、基准/数据结果图；跳过 favicon、logo、头像、广告和水印横幅），使用 `fetch-image.mjs` 安全抓图并压缩落盘：
-     ```sh
-     node "<skill-root>/scripts/fetch-image.mjs" \
-       --url "https://..." \
-       --out "note/drafts/<issueId>/img-1.jpg" \
-       --dir . \
-       --issue-id "<issueId>"
-     ```
-     若某条原文没有可用图片或抓取受阻，平滑降级为内联 `<svg>` 或省去该条配图，**绝不伪造图片、绝不阻塞发布、绝不在 HTML 中外链图片 URL**。
-  2. **整篇头图（Hero Banner）**：选出本期清晰度最高、最具信息量与吸引力的横版主图，放在导语 `<p>` 之后、第一个 `<section>` 之前的顶层 `<figure>`（由 `render-html.mjs` 渲染为 `.hz-hero`）。**避免同一张图在头图和正文重复出现**（例如第 1 条主图作整篇头图，第 2/3 条各自配独立原文图，概念拆解配内联 `<svg>`）。
-  3. **图注标明出处**：每张内嵌原文图片的 `<figcaption>` 必须写清图意并标注原始来源出处。
-- **时效与缺篇底线**：逐条按 [sources.md](sources.md) 判定事件时间（优先 24 小时、常规上限 72 小时、72–168 小时须有近 24 小时新热议或独立跟进、超过 168 小时一律不当新闻）。若筛选后只剩 1 条有效事件，**直接缺 `news`**，绝不能把同一件事拆成三条或拉旧论文补位。
+### 1. `news`：一篇多条精选（一手配图 + 头图 + 难懂概念讲透）
 
-### 2. `method`：深度洞见（观点 / Insight，可指导当下判断与行动；冷启动缺语境即跳过）
+- **结构与底线**：**目标 3 条，至少 2 条不同事件，最多 4 条**（仅剩 1 条直接缺 `news`，绝不拆一为三或拉旧论文补位；用户显式单条深挖除外）。每条为短标题 + 两句：**谁在何时改变了什么 `<cite>`** + **改变谁的哪个判断**（推断须写前提）。挑 **1 个最难懂且影响判断的概念**，用直白类比 + 具体例子 + `类比失效边界` + 纯静态内联 `<svg>` 讲透。
+- **配图与头图**：T2 锁前用 `fetch-image.mjs` 为各条尽量抓压 1 张高价值一手原文图，选最清晰抢眼的横版主图放于导语 `<p>` 后作顶层 `.hz-hero` 头图（头图与正文不重复，每张图 `<figcaption>` 须标出处，无图则平滑降级不阻塞不外链；命令与 800 KiB 规则见 [playbooks/editorial-layout.md](playbooks/editorial-layout.md)）。
 
-- **定位与冷启动跳过门禁（必须先判定）**：内部槽位键仍为 `method`，对外呈现为**「深度洞见」（Deep Insight）**——用有证据支撑的锐利观点、结构性洞见或实操原则，**打破认知边界并直接指导用户当下的判断与行动**（绝不背诵教科书框架）。因为深度洞见依赖真实用户语境，**在冷启动阶段、还不了解用户时应主动跳过 `method`，绝不强推泛泛而谈的通识说教**。仅当至少满足以下任一已授权锚点时才启动 `method`：
-  1. `note/preferences.md` 已有用户确认的关注域、主题或写作指令；或
-  2. 当前已授权可见的用户记忆、其他活跃 Goal（不含本 `hh-horizon` Goal 本身）、近期用户提问或未闭环 `openQuestions` 指向了具体问题、领域或待做决定；或
-  3. 用户在本轮明确要求产出一篇深度洞见（观点 / Insight）文章。
-     若以上皆无（冷启动/空白画像）：**直接跳过 `method`**，在 `issue.omitted` 记入 `{"slot": "method", "reason": "cold_start_insufficient_user_context"}`，集中全部精力把 `news` 做好；可在结尾或动态里附一句轻量、不打扰的提示，邀请用户顺手告诉你在忙什么，以便后续解锁贴合你当下问题的深度洞见文章。
-- **开场两句**：第一句直接写出读者熟悉的**具体困境或认知盲区**；第二句交代**这个洞见今天能改变哪个判断，或帮你少做/改做哪件事**。
-- **可指导行动的主体**：先讲清核心观点与判断逻辑，再给出 **2–3 步今天就能照做的落地指引**，配一个**能完整走完的具体例子**；之后再补**原始依据、反例以及何时不适用**。
-- **触发与边界**：可以用经典研究或历史案例支撑洞见，但仍需由当期真实问题或新材料触发；假设场景必须明示为示例，**绝不捏造用户真实经历**。
-- **平实口吻示范（演示样例数据，非真实排期）**：
-  > 困境开场：「后端说接口两天写完，但测试、联调和灰度都没算进去——老板问你周五能不能上线，该怎么回？」  
-  > 洞见与指引：「排期翻车往往不是写代码慢，而是我们习惯只看手头细节、漏掉了同类任务的真实均值；用三步基准校对，你今天就能把拍脑袋的『两天』变成能兜底的上线判断。」  
-  > 照做动作：① 找近 3 次同类需求的实际总耗时作基准（演示数据：平均 5 个工作日）；② 只把本次真正不同的变更项加减上去；③ 对外报区间而不是单点天数，并写明前置条件。最后再点出其背后的实证依据（如参考类预测研究），以及“首次探索型原型没有历史同类项时不能硬套”的边界。
+### 2. `method`：深度洞见（Deep Insight，与 `news` 解耦、锚定最近发展区 ZPD）
 
-### 3. 动态卡片（`goals_publish_progress`）先写、与附件一起验
+- **解耦与 ZPD 门禁**：内部槽位键仍为 `method`，对外呈现为**「深度洞见」（Deep Insight）**。**与 `news` 彻底解耦**，独立捕获用户关心行业的整体趋势反思、当前处境及处于用户**最近发展区（ZPD）**的哲学观点、思维方法论或认知盲区。**冷启动无法判断 ZPD 时直接跳过**——仅当满足以下任一已授权锚点时启动：① `preferences.md` 已有确认规则；② 已授权可见记忆、其他活跃 Goal（不含本 `hh-horizon` Goal 本身）、近期提问或未闭环 `openQuestions` 指向具体问题/领域；③ 用户本轮显式要求。否则记 `{"slot": "method", "reason": "cold_start_insufficient_user_context"}`，专注做好 `news`。
+- **四步分析引擎**：暴露隐含假设与常见误区 → **双向钢人论证**（正反最强论据，反讨好反稻草人）→ 1–2 个决定结论的核心变量与可落地指引 → 一手权威溯源（哲学优先 SEP 人话转译）、边界与文末 1 个关键追问。完整写法与示范见 [playbooks/deep-insight.md](playbooks/deep-insight.md)。
 
-在阶段 2 完成草稿编译时，一并起草待发布的 `summary` 与 `content`，送阶段 3 与附件成品**一起接受质量检查**（质检者须先遮住附件盲测卡片）：
+### 3. 动态卡片（`goals_publish_progress`）与扫描预算
 
-- **`summary`**：一句能独立读懂的具体变化或两难问题，**建议 30 字内**（硬上限 200 字，例如「开发只要两天，周五就一定能上线吗？」）。
-- **`content`**（硬上限 800 字 Markdown，须兼容暂不展示附件的 Mobile V1）：每篇一到两句，**直接给一条有用判断，再说明附件能让读者做什么**（若本期只发一篇，就只写那一篇）。
-- **首屏禁区**：**严禁放论文标题、作者履历、未解释的缩写、统计系数或术语串**；禁止只写“详见附件 / 点击了解”；卡片里的标题与收益承诺必须能在对应 HTML 成品里逐一找到。
-
-### 4. 扫描与核验预算（与 [sources.md](sources.md) 对齐）
-
-- **发现列表**：默认扫 **4 个列表**，最多 **6 个**（含失败与替补），每页只看前 **10 条**元数据；列表扫描不占原文核验额度，点开详情核实即计入。
-- **原文深读核验**：单期两篇合计**最多 6 次深读原文**（建议 `news` 留 3 次、`method` 留 2 次、预留 1 次补证或替换）；失败计次，复用已读原文不再请求，返修不重置额度；`discovered` 候选源每期**最多试用 1 个**。
+- **卡片先写并遮附件盲测**：`summary` 建议 30 字内（≤200 字），`content` ≤800 字 Markdown（兼容 Mobile V1，每篇 1–2 句有用判断 + 附件能做什么）；**首屏禁区**：禁论文标题、作者履历、未解释缩写、统计系数、术语串与“详见附件”空话，承诺须在 HTML 中落地。
+- **预算与时效**：发现默认扫 **4 个列表**（最多 6 个），两篇合计原文深读 ≤6 次（`discovered` 最多试用 1 个）；完整双语加权、24h/72h/168h 时效与防漏规则见 [sources.md](sources.md)。
 
 ## 查源顺序与 T2 防外泄硬护栏
 
-1. 按 **T0（官方/一手原始源）→ T1（实时榜单与高信噪公开入口）→ T2（经授权的内部/圈层源，如已配置）** 顺序查证；详见 [sources.md](sources.md)。
-2. **严格先外后内**：公开外搜与 `fetch-image.mjs` 抓图阶段（T0/T1）只使用公开主题词与公开原文图片 URL，**严禁将历史内源内容、内部专有名词或私密追问带入外部请求**。
-3. **写锁后禁外搜**：在读取任何 T2 内源之前，必须先写入当期隔离锁：
-   ```sh
-   node "<skill-root>/scripts/ledger.mjs" append --dir . --json '{"v":1,"id":"internalStart:<issueId>","at":"<ISO>","type":"internalStart","issueId":"<issueId>"}'
-   ```
-   每次执行公开外搜前可运行 `node "<skill-root>/scripts/ledger.mjs" check-external-allowed --dir . --issue-id <issueId>` 校验；`fetch-image.mjs` 也会在发请求前自动校验该锁。一旦存在 `internalStart`（`ERR_EXTERNAL_LOCKED_AFTER_T2`），当期、崩溃重试及阶段 3 QA 审稿期间**严禁发起任何出站公开检索、外链抓图或携带内源实体的外部请求**。
-4. **覆盖率透明与脱敏**：每次查源记录 `coverage` 事件；若缺源实质影响结论，在 `meta.coverageNote` 中用平实语言说明覆盖边界，**绝不泄露内部系统名、凭据、令牌或原始错误堆栈**。
-5. **与「盯消息」严格分工**：不扫描私聊或日常群聊，不建待办任务（`tasks_create`），不催促他人回复。
+1. 按 **T0 → T1 → T2** 顺序且严格先外后内：T0/T1 外搜与 `fetch-image.mjs` 只用公开词与公开图 URL，严禁带入内源实体或私密追问。
+2. 读任何 T2 内源前必先经 `ledger.mjs append` 写入 `{"v":1,"id":"internalStart:<issueId>","at":"<ISO>","type":"internalStart","issueId":"<issueId>"}`；写锁后（含重试、抓图与 QA）**严禁任何出站公开检索或外链抓图**（`ledger.mjs check-external-allowed` 与 `fetch-image.mjs` 自动拦截 `ERR_EXTERNAL_LOCKED_AFTER_T2`）。
+3. 查源记 `coverage`，缺源实质影响结论时在 `meta.coverageNote` 脱敏说明（不露内部名/凭据/原始错）；严禁扫描私聊或日常群聊、禁建待办（`tasks_create`）、不催促他人。
 
 ## 五阶段异步生产与交付流水线
 
 ### 阶段 1 · 本地准备选题（Goal Session）
 
-1. **崩溃/重试先查回执**：运行期开始时先确定当期 `<issueId>`（周期期号默认 `<YYYY-MM-DD>`，按需专题简报用 `<YYYY-MM-DD>-<slug>`），并同时执行：
-   - `goals_list_progress({ goalId, idempotencyKey: "hh-horizon:<issueId>" })`
-   - `node "<skill-root>/scripts/ledger.mjs" init --dir .`（若首次）与 `node "<skill-root>/scripts/ledger.mjs" context --dir . --issue-id <issueId>`
-   - 若 `goals_list_progress` 已存在当期回执，核对 `editions.jsonl` 补齐 `issue(state: "sent", receipt)` 后直接结束，**绝不重复发布动态或重复提醒主聊**。
-   - 若账本返回 `CORRUPT_LEDGER`，立刻停止生产并如实报告损坏文件与行号，**绝不覆盖原文件**。
-2. 按 [sources.md](sources.md)「先看读者，再扫当天」「六大领域基线源池」「先做漏选检查」「事件时间判定」完成列表初筛，调用 `ledger.mjs lookup` 排查历史重复事件。
-3. **先做冷启动 `method` 判定与目的校验**：
-   - 检查是否具备至少一个真实已授权用户锚点；若处于冷启动空白画像，直接将 `method` 记为跳过（`cold_start_insufficient_user_context`），只规划 `news`。
-   - 为每篇拟写文章在 `note/drafts/<issueId>/plan.json` 写明**一句明确目的**（「打破了哪个认知误区/边界，或今天能直接帮到哪个决策/行动」）、主关注域最强两项候选与入选/淘汰依据、核验清单及信息缺口。
-4. 若两篇均无足够材料或写不出清晰目的，直接写入 `issue(state: "empty", omitted: [...])`，**不发动态、不通知主聊**，安静结束。
+1. **回执与账本**：确定 `<issueId>`，先查 `goals_list_progress({ goalId, idempotencyKey: "hh-horizon:<issueId>" })` 并运行 `ledger.mjs init`（首次）与 `ledger.mjs context --dir . --issue-id <issueId>`；已有回执则补齐 `issue(state: "sent")` 直接退出，遇 `CORRUPT_LEDGER` 立刻停产且不覆盖原文件。
+2. **扫源与全量历史防重（`news` + `method` 均必做）**：按 [sources.md](sources.md) 双语抽样与漏选检查；**动笔前必须对每条 `news` 候选和每篇 `method` 洞见/哲学主题执行全量历史检索**：`ledger.mjs lookup --dir . --event-key <key> --url <url> --topic <核心概念/主题词>`，严禁换个标题重复写过往已讲事件、概念、框架或观点（确有实质新证据或新角度时须显式记录 `priorId` + `delta`）。
+3. **ZPD 判定与规划**：完成冷启动 `method` 判定，在 `note/drafts/<issueId>/plan.json` 写清每篇单句目的、候选/漏选依据、历史查重结果与核验清单；两篇均不达标则安静记 `issue(state: "empty")`，不发动态也不通知主聊。
 
 ### 阶段 2 · 异步生产报告（遵循 `hh-goal/playbooks/delegate.md`）
 
-1. **支持原生异步子 Agent 且宿主支持结果回投时**：
-   - 将选题核验、原文深读（严格在 6 次总预算内）、T2 锁前经 `fetch-image.mjs` 安全抓图压缩、语义稿（`.src.html`）+ `meta.json` 起草、内联 SVG 制作，以及调用 `render-html.mjs` 编译至 `note/drafts/<issueId>/<slot>.html`，委派给临时生产 subagent（按 `news` / `method` 最多 2 个并行，各自隔离草稿路径，遵循总预算限制，支持 `fork_turns` 时设为 `none`）。
-   - 派单写明：`plan.json` 路径、`<skill-root>/SKILL.md` / `sources.md` / `playbooks/editorial-layout.md` 绝对路径、独立草稿输出路径、T2 隔离状态与不得改写正式 Spec / 不得直接调用 `goals_publish_progress` 的边界。
-   - 派发受理后立刻释放 Goal Session 结束本轮，等待结果回投；**不长 wait 轮询**。
-2. **当前运行时不支持异步子 Agent 回投时**：
-   - 按 `hh-goal/playbooks/delegate.md` 回退到 Goal Session 本身完成调研、抓图、起草与 `render-html.mjs` 离线拼装，**绝不假装已派发子 Agent**。
-3. 排版规范与 `render-html.mjs` 调用细则见 [playbooks/editorial-layout.md](playbooks/editorial-layout.md)；单篇编译报错最多自修 1 次，二次失败则略过该篇记账，不阻塞另一篇。产稿完成时一并起草待发布的动态卡片 `summary`、`content` 与候选封面图路径，交阶段 3 联检。
+1. **支持原生异步子 Agent 且宿主支持结果回投时**：将原文深读（总预算 ≤6 次）、T2 锁前 `fetch-image.mjs` 抓图、`.src.html` + `meta.json` 起草、内联 SVG 与 `render-html.mjs` 编译委派给临时生产 subagent（最多 2 个并行，隔离草稿路径，`fork_turns: none`，写 `method` 必读 `playbooks/deep-insight.md`，禁止改 Spec 或直接发动态），派发后立刻释放 Goal Session 等待回投。
+2. **不支持回投时**：按 `hh-goal/playbooks/delegate.md` 回退 Goal Session 本地执行，绝不假装派发。单篇编译报错最多自修 1 次，失败略过不阻塞另一篇；同时起草动态卡片 `summary`、`content` 与候选封面图。
 
 ### 阶段 3 · 独立异步质量检查（[playbooks/qa-review.md](playbooks/qa-review.md)）
 
-1. 生产阶段产出候选 `.html`、`meta.json`、候选封面图及待发动态卡片 `summary` / `content` 后，先读 [playbooks/qa-review.md](playbooks/qa-review.md)。
-2. 当运行时支持异步子 Agent 回投时，派发一个**全新、独立的异步质检 subagent**（`fork_turns: none`，不携带生产者的推理过程），仅输入待发 `summary` / `content`、候选 `.html`、`meta.json`、候选封面图、阶段 1 规划与漏选记录、核验原文摘录与活的 Spec（`preferences.md` + `sources.md`），先按 **N1 / N2 / N3 / M1 / C1 / C2** 六项 1/0 必过硬门禁盲审卡片与内容，再核验视觉/封面/技术清单。
-3. 若质检驳回（`REJECT`），每篇**最多允许 1 次定向返修并复检**（不重置原文深读预算）；复检仍不通过则放弃该篇并在 `editions.jsonl` 记 `omitted`、剔除卡片中对失败篇的承诺，**绝不阻塞另一篇合格文章的交付**。
-4. 质检通过（`PASS`）的文章才复制到最终只读交付路径 `note/issues/<issueId>-<slot>.html`（确保发布后永不移删）并写入 `article` 台账事件。
+- 支持回投时派发**全新、独立质检 subagent**（`fork_turns: none`，不携带生产者推理），按 **N1–C2** 六项 1/0 硬门禁（遮附件盲测卡片 + 核查历史防重/ZPD/双向钢人/ADHD 节奏/反 AI 套话）及视觉/封面/技术清单审查。
+- `REJECT` 最多定向返修 1 次（不重置深读预算），仍失败则记 `omitted` 并剔除卡片承诺、不阻塞另一合格篇；仅 `PASS` 成品才复制到 `note/issues/<issueId>-<slot>.html` 并写入 `article` 事件。
 
-### 阶段 4 · 双通道幂等交付（带精选封面的动态 + 主聊提醒与产物卡）
+### 阶段 4 · 双通道幂等交付（精选封面动态 + 主聊提醒与产物卡）
 
-仅当至少 1 篇通过质检时执行交付（0 篇合格则只记 `issue(state: "empty")`，不发动态也不通知主聊）：
+仅 ≥1 篇过检时执行（0 篇只记 `issue(state: "empty")`）：
 
-1. **精选动态封面 `cover`（有可用图必带）**：
-   - 从本期已通过质检的图片中选出**最好看、最清晰、最具吸引力的 1 张横版主图**（通常是 `news` 整篇头图或最抢眼的一手新闻图），以高清参数（如在 T2 锁前经 `fetch-image.mjs --max-width 1280 --max-bytes 250000`，或复制已验高清草稿图）落盘到持久化路径 `note/issues/<issueId>-cover.<ext>`（发布后不可移动或删除）。
-   - 若全期均无可用原文图片，则正常省略 `cover`，不强拼低质图标。
-2. **通道 A · 正式动态（必走 Goal Session）**：
-   - 调用 `goals_publish_progress` **仅一次**：
-     - `idempotencyKey`: `"hh-horizon:<issueId>"`
-     - `kind`: `"insight"`，`emoji`: 贴合主题的单个原生 emoji（如 `📰` / `🧭` / `🔬`）
-     - `summary`（建议 ≤30 字，硬上限 200 字）：通过阶段 3 `C2` 检视的单句具体变化或两难问题
-     - `content`（≤800 字 Markdown）：通过阶段 3 `C2` 检视的独立可读要点（每篇 1–2 句有用判断 + 附件能帮读者做什么，无首屏术语堆砌，兼容 Mobile V1）
-     - `cover`（如有合格封面图）：`{ path: "note/issues/<issueId>-cover.<ext>", alt: "<简明图注>" }`
-     - `evidenceRefs`：合并 `render-html.mjs` 输出的去重可点击原链数组（Desktop `sandbox=""` iframe 内无法外跳链接，依赖卡片外 `<EvidenceLinks>`）
-     - `attachments`：`[{ path: "note/issues/<issueId>-news.html", title: "..." }, ...]`
-   - 将回执写入 `editions.jsonl` 的 `issue(state: "sent", articleIds, omitted, receipt)`。
-3. **通道 B · 主聊轻量提醒与 HTML 产物卡**：
-   - 在动态发布成功后，调用 `goals_notify(wake: "now")`，向主聊提供：
-     - 1–2 句精炼要点摘要；
-     - 已发布 1–2 篇 HTML 成品的**完整绝对路径**（`<goalDir>/note/issues/<issueId>-<slot>.html`）与标题；
-     - 明确提示主聊向用户发送简洁提醒，并通过 `request_output`（`content: { type: "artifacts", data: { artifacts: [...] } }`，最多 1–2 条消息：精炼文字提醒 + HTML 产物卡批次）附上可直接预览的静态报告卡片。
-   - 重试恢复时若 `editions.jsonl` 已记录 `state: "sent"` 且已发送主聊提醒，不再重复调用 `goals_notify`。
+1. **精选封面 `cover`**：从过检图片选最清晰抢眼的横版主图，高清落盘持久化路径 `note/issues/<issueId>-cover.<ext>`（发布后不可移删）；全期无图则省略。
+2. **正式动态**：调用 `goals_publish_progress` **仅一次**（`idempotencyKey: "hh-horizon:<issueId>"`、`kind: "insight"`、原生 `emoji`、过检 `summary`/`content`、可选 `cover`、`evidenceRefs`、`attachments`），回执写入 `editions.jsonl` 的 `issue(state: "sent")`。
+3. **主聊提醒与产物卡**：发布成功后调用 `goals_notify(wake: "now")`，附 1–2 句要点及已发布 HTML **完整绝对路径**，提示主聊发送精炼提醒并通过 `request_output`（`content: { type: "artifacts", data: { artifacts: [...] } }`，1–2 条消息）展示可预览卡片；重试已发不重推。
 
 ### 阶段 5 · 人类反馈同步到 Goal Session
 
-1. 用户在主聊中对某篇报告提问、反驳或提出偏好调整时，主聊通过 `goals_advance(goalId, instruction, wake: "now")` 将用户原话与对应文章标识（`articleId` / 期号 / 标题）转交原 Goal Session。
-2. Goal Session 按「活的内容 Spec 与同步协议」分类处理：
-   - **临时追问**：写入 `question` 事件 → 基于 `note/issues/` 原文、台账和必要核验作答 → 若来自主聊则经 `goals_notify(wake: "now")` 回传主聊 → 写入 `answered` 事件，**不改长期 Spec**。
-   - **长期品味/来源/排版变更**：起草最小 **Spec Diff** 并请用户确认（在 Goal 会话或经 `goals_notify` 由主聊向用户确认）→ 收到明确同意后再调用 `ledger.mjs set-preferences` / `set-sources` 落盘并记录 `ref`。
+主聊经 `goals_advance(goalId, instruction, wake: "now")` 转交提问、反驳、文末思考题回复或偏好调整。**临时追问与思考题回复**记 `question` / `answered`、作答（跨会话经 `goals_notify` 回传）并沉淀为下期 ZPD 锚点，绝不擅改长期 Spec；**长期品味/来源/排版变更**须先呈最小 **Spec Diff**，经用户确认后再调 `ledger.mjs set-preferences` / `set-sources` 落盘。
 
 ## 指南与脚本索引
 
 | 场景                                                                        | 路径                                                           |
 | --------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| 选源矩阵、实时榜单、时效判定、预算拆分与防泄密边界                          | [sources.md](sources.md)                                       |
+| 选源矩阵、双语加权、实时榜单、时效判定、预算拆分与防泄密边界                | [sources.md](sources.md)                                       |
+| `method`（深度洞见）ZPD 选材、历史查重、双向钢人四步引擎与写作示范          | [playbooks/deep-insight.md](playbooks/deep-insight.md)         |
 | 语义 `.src.html` 规范、头图/配图抓压、4 套版式与 `render-html.mjs`          | [playbooks/editorial-layout.md](playbooks/editorial-layout.md) |
 | 阶段 3 独立异步质量检查标准（N1–C2 硬门禁 + 视觉/封面/技术验收）            | [playbooks/qa-review.md](playbooks/qa-review.md)               |
 | 首次安装检视已有目标与选项 A 融合流程                                       | [playbooks/first-run.md](playbooks/first-run.md)               |
