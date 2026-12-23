@@ -126,13 +126,21 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /开创历史/);
   assert.match(doc.content, /彻底颠覆/);
   assert.match(doc.content, /OpenAI \/ Anthropic \/ DeepSeek \/ Google DeepMind \/ Gemini/);
-  assert.match(doc.content, /目标 3–5 条/);
-  assert.match(doc.content, /最多 5 条/);
-  assert.match(doc.content, /最多 3 张/);
+  assert.match(doc.content, /收录 2–8 条/);
+  assert.match(doc.content, /上限 8 条/);
+  assert.match(
+    doc.content,
+    /≤5 条大行业热点 \+ ≤2 条用户直接相关的细分领域 \+ ≤1 条随机跨领域视野/,
+  );
+  assert.match(doc.content, /5\+2\+1 \/ 粗范围 \/ 细分槽位 \/ 随机配额/);
+  assert.match(doc.content, /按「影响力 \+ 对用户的价值」从高到低排序/);
+  assert.match(doc.content, /≤ 10–12 次/);
+  assert.match(doc.content, /最多配 3 张/);
   assert.match(doc.content, /多维跑分\/价格对比/);
   assert.match(doc.content, /<table>/);
   assert.match(doc.content, /920 KiB/);
   assert.match(doc.content, /--max-bytes 50000 --max-width 840/);
+  assert.match(doc.content, /--max-bytes 35000 --max-width 760/);
   assert.match(doc.content, /至少 2 条不同事件/);
   assert.match(doc.content, /在什么条件下不再成立/);
   assert.doesNotMatch(doc.content, /`类比失效边界`/);
@@ -211,9 +219,17 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(layoutMd, /class="hz-wavy"/);
   assert.match(layoutMd, /多维跑分\/价格对比图表与表格优先/);
   assert.match(layoutMd, /<table>/);
-  assert.match(layoutMd, /2–5 条，每条最多 3 张高价值原文图/);
+  assert.match(
+    layoutMd,
+    /2–8 条，软上限配比 `≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/,
+  );
+  assert.match(layoutMd, /严格按「影响力 \+ 对用户的价值」从高到低排序/);
+  assert.match(layoutMd, /`5\+2\+1`、`粗范围`、`细分槽位`、`随机配额`/);
+  assert.match(layoutMd, /每条最多 3 张高价值原文图/);
+  assert.match(layoutMd, /分层视觉节奏/);
   assert.match(layoutMd, /视觉前置/);
   assert.match(layoutMd, /--max-bytes 50000 --max-width 840/);
+  assert.match(layoutMd, /--max-bytes 35000 --max-width 760/);
   assert.match(layoutMd, /神一致，形有变化/);
   assert.match(layoutMd, /recentIssues/);
   assert.doesNotMatch(layoutMd, /--dr-|\.dr-/);
@@ -336,6 +352,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /168 小时/);
   assert.match(sourcesMd, /先做漏选检查/);
   assert.match(sourcesMd, /禁止用“跨界”当作排除热门主业的理由/);
+  assert.match(sourcesMd, /最多 10–12 次深读原文/);
   assert.match(sourcesMd, /隐形案头工具书/);
   assert.match(sourcesMd, /严禁在读者可见的正文、标题、动态卡片或摘要中点名「斯坦福哲学百科」/);
   assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);
@@ -383,7 +400,12 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(qaMd, /零悬空概念/);
   assert.match(qaMd, /反晦涩比喻/);
   assert.match(qaMd, /内容形态与自然解读/);
-  assert.match(qaMd, /2–5 条独立变化/);
+  assert.match(qaMd, /2–8 条独立变化/);
+  assert.match(qaMd, /上限 8 条/);
+  assert.match(qaMd, /`≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/);
+  assert.match(qaMd, /5\+2\+1 \/ 粗范围 \/ 细分槽位 \/ 随机配额/);
+  assert.match(qaMd, /按「影响力 \+ 对用户的价值」从高到低排序/);
+  assert.match(qaMd, /严禁把当天最大突破埋在 #6/);
   assert.match(qaMd, /每条资讯最多配 3 张/);
   assert.match(qaMd, /单点打穿/);
   assert.match(qaMd, /视觉前置/);
