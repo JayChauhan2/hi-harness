@@ -1,0 +1,791 @@
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+const ledgerScript = fileURLToPath(
+  new URL('../builtin/daily-reading/scripts/ledger.mjs', import.meta.url),
+);
+
+function runLedger(args) {
+  try {
+    const stdout = execFileSync(process.execPath, [ledgerScript, ...args], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return { status: 0, json: JSON.parse(stdout) };
+  } catch (err) {
+    return {
+      status: err.status ?? 1,
+      json: JSON.parse(err.stdout || '{}'),
+      stderr: err.stderr,
+    };
+  }
+}
+
+test('ledger init creates missing files and never overwrites existing or corrupt files', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-init-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const first = runLedger(['init', '--dir', dir]);
+  assert.equal(first.status, 0);
+  assert.equal(first.json.ok, true);
+  assert.deepEqual(first.json.created.sort(), [
+    'note/editions.jsonl',
+    'note/index.md',
+    'note/preferences.md',
+    'note/sources.md',
+  ]);
+  assert.deepEqual(first.json.existing, []);
+
+  // Corrupt preferences.md intentionally and verify init does NOT overwrite it.
+  const corruptBytes = 'NOT VALID YAML FRONTMATTER\n';
+  await writeFile(join(dir, 'note', 'preferences.md'), corruptBytes, 'utf8');
+  const second = runLedger(['init', '--dir', dir]);
+  assert.equal(second.status, 0);
+  assert.deepEqual(second.json.created, []);
+  assert.equal(second.json.existing.length, 4);
+  assert.equal(await readFile(join(dir, 'note', 'preferences.md'), 'utf8'), corruptBytes);
+});
+
+test('ledger enforces source precedence (blocked > confirmed > builtin > discovered) and confirmedOnly mode', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-prec-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const builtinPath = join(dir, 'builtin.json');
+  await writeFile(
+    builtinPath,
+    JSON.stringify([
+      { id: 'https://shared.example/feed', scope: 'all', tier: 1 },
+      { id: 'https://builtin-only.example/rss', scope: 'news', tier: 0 },
+      { id: 'https://blocked-builtin.example/rss', scope: 'all', tier: 0 },
+    ]),
+  );
+
+  const sourcesPayload = {
+    v: 1,
+    confirmed: [
+      {
+        id: 'https://shared.example/feed',
+        scope: 'all',
+        tier: 0,
+        ref: 'user:1',
+        at: '2026-12-01T08:00:00+08:00',
+      },
+      {
+        id: 'https://blocked-confirmed.example/feed',
+        scope: 'all',
+        tier: 0,
+        ref: 'user:2',
+        at: '2026-12-01T08:00:00+08:00',
+      },
+    ],
+    discovered: [
+      {
+        id: 'https://shared.example/feed',
+        scope: 'all',
+        tier: 1,
+        ref: 'agent:1',
+        at: '2026-12-02T08:00:00+08:00',
+      },
+      {
+        id: 'https://disc-only.example/blog',
+        scope: 'news',
+        tier: 1,
+        ref: 'agent:2',
+        at: '2026-12-02T08:00:00+08:00',
+      },
+    ],
+    blocked: [
+      {
+        id: 'https://blocked-confirmed.example/feed',
+        scope: 'all',
+        tier: 0,
+        ref: 'user:3',
+        at: '2026-12-03T08:00:00+08:00',
+        reason: 'user',
+      },
+      {
+        id: 'https://blocked-builtin.example/rss',
+        scope: 'news',
+        tier: 0,
+        ref: 'user:4',
+        at: '2026-12-03T08:00:00+08:00',
+        reason: 'user',
+      },
+    ],
+  };
+  assert.equal(
+    runLedger(['set-sources', '--dir', dir, '--json', JSON.stringify(sourcesPayload)]).status,
+    0,
+  );
+
+  const openCtx = runLedger([
+    'context',
+    '--dir',
+    dir,
+    '--now',
+    '2026-12-10T08:00:00+08:00',
+    '--builtin-sources',
+    builtinPath,
+  ]);
+  assert.equal(openCtx.status, 0);
+  const newsIds = openCtx.json.sources.news.map((s) => [s.id, s.authority]);
+  assert.deepEqual(newsIds, [
+    ['https://shared.example/feed', 'confirmed'],
+    ['https://builtin-only.example/rss', 'builtin'],
+    ['https://disc-only.example/blog', 'discovered'],
+  ]);
+  // blocked-builtin was scoped to news only, so it still appears in method.
+  assert.deepEqual(
+    openCtx.json.sources.method.map((s) => [s.id, s.authority]),
+    [
+      ['https://shared.example/feed', 'confirmed'],
+      ['https://blocked-builtin.example/rss', 'builtin'],
+    ],
+  );
+
+  // Enable confirmedOnly for news only, keeping method open.
+  const prefsPayload = {
+    v: 1,
+    rules: [
+      {
+        scope: 'news',
+        key: 'sourceMode',
+        value: 'confirmedOnly',
+        ref: 'user:5',
+        at: '2026-12-05T08:00:00+08:00',
+      },
+    ],
+  };
+  assert.equal(
+    runLedger(['set-preferences', '--dir', dir, '--json', JSON.stringify(prefsPayload)]).status,
+    0,
+  );
+  const restrictedCtx = runLedger([
+    'context',
+    '--dir',
+    dir,
+    '--now',
+    '2026-12-10T08:00:00+08:00',
+    '--builtin-sources',
+    builtinPath,
+  ]);
+  assert.equal(restrictedCtx.status, 0);
+  assert.deepEqual(
+    restrictedCtx.json.sources.news.map((s) => [s.id, s.authority]),
+    [['https://shared.example/feed', 'confirmed']],
+  );
+  assert.equal(restrictedCtx.json.sources.method.length, 2);
+});
+
+test('ledger handles discovered promotion, 2-noDelta demotion, 3-noDelta and 30-day calendar retirement', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-disc-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const sourcesPayload = {
+    v: 1,
+    confirmed: [],
+    discovered: [
+      {
+        id: 'https://normal.example',
+        scope: 'all',
+        tier: 1,
+        ref: 'a',
+        at: '2026-01-01T23:30:00+08:00',
+      },
+      {
+        id: 'https://promoted.example',
+        scope: 'all',
+        tier: 1,
+        ref: 'a',
+        at: '2026-01-01T08:00:00+08:00',
+      },
+      {
+        id: 'https://demoted.example',
+        scope: 'all',
+        tier: 1,
+        ref: 'a',
+        at: '2026-01-01T08:00:00+08:00',
+      },
+      {
+        id: 'https://retired-nodelta.example',
+        scope: 'all',
+        tier: 1,
+        ref: 'a',
+        at: '2026-01-01T08:00:00+08:00',
+      },
+      {
+        id: 'https://stale.example',
+        scope: 'all',
+        tier: 1,
+        ref: 'a',
+        at: '2026-01-01T23:30:00+08:00',
+      },
+    ],
+    blocked: [],
+  };
+  assert.equal(
+    runLedger(['set-sources', '--dir', dir, '--json', JSON.stringify(sourcesPayload)]).status,
+    0,
+  );
+
+  const coverageEvents = [
+    // normal.example: used once so it does not retire at 30d
+    {
+      id: 'c1',
+      at: '2026-01-05T08:00:00+08:00',
+      issueId: '2026-01-05',
+      sourceId: 'https://normal.example',
+      result: 'used',
+    },
+    // promoted.example: 2/3 distinct used -> prioritized
+    {
+      id: 'c2',
+      at: '2026-01-02T08:00:00+08:00',
+      issueId: '2026-01-02',
+      sourceId: 'https://promoted.example',
+      result: 'used',
+    },
+    {
+      id: 'c3',
+      at: '2026-01-03T08:00:00+08:00',
+      issueId: '2026-01-03',
+      sourceId: 'https://promoted.example',
+      result: 'noDelta',
+    },
+    {
+      id: 'c4',
+      at: '2026-01-04T08:00:00+08:00',
+      issueId: '2026-01-04',
+      sourceId: 'https://promoted.example',
+      result: 'used',
+    },
+    // demoted.example: 2 consecutive noDelta -> demoted
+    {
+      id: 'c5',
+      at: '2026-01-02T08:00:00+08:00',
+      issueId: '2026-01-02',
+      sourceId: 'https://demoted.example',
+      result: 'used',
+    },
+    {
+      id: 'c6',
+      at: '2026-01-03T08:00:00+08:00',
+      issueId: '2026-01-03',
+      sourceId: 'https://demoted.example',
+      result: 'noDelta',
+    },
+    {
+      id: 'c7',
+      at: '2026-01-04T08:00:00+08:00',
+      issueId: '2026-01-04',
+      sourceId: 'https://demoted.example',
+      result: 'noDelta',
+    },
+    // retired-nodelta.example: 3 consecutive noDelta -> retired
+    {
+      id: 'c8',
+      at: '2026-01-02T08:00:00+08:00',
+      issueId: '2026-01-02',
+      sourceId: 'https://retired-nodelta.example',
+      result: 'noDelta',
+    },
+    {
+      id: 'c9',
+      at: '2026-01-03T08:00:00+08:00',
+      issueId: '2026-01-03',
+      sourceId: 'https://retired-nodelta.example',
+      result: 'noDelta',
+    },
+    {
+      id: 'c10',
+      at: '2026-01-04T08:00:00+08:00',
+      issueId: '2026-01-04',
+      sourceId: 'https://retired-nodelta.example',
+      result: 'noDelta',
+    },
+  ];
+  for (const c of coverageEvents) {
+    assert.equal(
+      runLedger([
+        'append',
+        '--dir',
+        dir,
+        '--json',
+        JSON.stringify({ v: 1, type: 'coverage', tier: 1, ...c }),
+      ]).status,
+      0,
+    );
+  }
+
+  // Day 29 local calendar day (2026-01-30): stale.example is NOT retired yet.
+  const day29 = runLedger(['context', '--dir', dir, '--now', '2026-01-30T23:55:00+08:00']);
+  assert.equal(day29.status, 0);
+  assert.deepEqual(
+    day29.json.sources.news.map((s) => [s.id, s.status]),
+    [
+      ['https://promoted.example', 'prioritized'],
+      ['https://normal.example', 'normal'],
+      ['https://stale.example', 'normal'],
+      ['https://demoted.example', 'demoted'],
+    ],
+  );
+  assert.deepEqual(
+    day29.json.sources.retiredDiscovered.map((s) => [s.id, s.retireReason]),
+    [['https://retired-nodelta.example', 'consecutive_no_delta']],
+  );
+
+  // Day 30 local calendar day (2026-01-31 00:05+08:00, even < 30*24h after 2026-01-01 23:30+08:00): stale.example retires!
+  const day30 = runLedger(['context', '--dir', dir, '--now', '2026-01-31T00:05:00+08:00']);
+  assert.equal(day30.status, 0);
+  assert.deepEqual(
+    day30.json.sources.news.map((s) => [s.id, s.status]),
+    [
+      ['https://promoted.example', 'prioritized'],
+      ['https://normal.example', 'normal'],
+      ['https://demoted.example', 'demoted'],
+    ],
+  );
+  assert.deepEqual(
+    day30.json.sources.retiredDiscovered.map((s) => [s.id, s.retireReason]),
+    [
+      ['https://retired-nodelta.example', 'consecutive_no_delta'],
+      ['https://stale.example', 'stale_30d'],
+    ],
+  );
+});
+
+test('ledger auto-blocks 410/gone across 2 distinct issues with 30-day recheck, while user blocks never clear', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-gone-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const sourcesPayload = {
+    v: 1,
+    confirmed: [
+      {
+        id: 'https://gone-twice.example',
+        scope: 'all',
+        tier: 0,
+        ref: 'u1',
+        at: '2026-01-01T08:00:00+08:00',
+      },
+      {
+        id: 'https://gone-same-issue.example',
+        scope: 'all',
+        tier: 0,
+        ref: 'u2',
+        at: '2026-01-01T08:00:00+08:00',
+      },
+      {
+        id: 'https://user-blocked.example',
+        scope: 'all',
+        tier: 0,
+        ref: 'u3',
+        at: '2026-01-01T08:00:00+08:00',
+      },
+    ],
+    discovered: [],
+    blocked: [
+      {
+        id: 'https://user-blocked.example',
+        scope: 'all',
+        tier: 0,
+        ref: 'u4',
+        at: '2026-01-01T08:00:00+08:00',
+        reason: 'user',
+      },
+    ],
+  };
+  assert.equal(
+    runLedger(['set-sources', '--dir', dir, '--json', JSON.stringify(sourcesPayload)]).status,
+    0,
+  );
+
+  for (const ev of [
+    {
+      id: 'g1',
+      at: '2026-01-02T08:00:00+08:00',
+      issueId: '2026-01-02',
+      sourceId: 'https://gone-twice.example',
+      result: 'gone',
+    },
+    {
+      id: 'g2',
+      at: '2026-01-03T08:00:00+08:00',
+      issueId: '2026-01-03',
+      sourceId: 'https://gone-twice.example',
+      result: 'gone',
+    },
+    // Duplicate gone inside the SAME issueId must NOT auto-block
+    {
+      id: 'g3',
+      at: '2026-01-03T08:00:00+08:00',
+      issueId: '2026-01-03',
+      sourceId: 'https://gone-same-issue.example',
+      result: 'gone',
+    },
+    {
+      id: 'g4',
+      at: '2026-01-03T09:00:00+08:00',
+      issueId: '2026-01-03',
+      sourceId: 'https://gone-same-issue.example',
+      result: 'gone',
+    },
+  ]) {
+    assert.equal(
+      runLedger([
+        'append',
+        '--dir',
+        dir,
+        '--json',
+        JSON.stringify({ v: 1, type: 'coverage', tier: 0, ...ev }),
+      ]).status,
+      0,
+    );
+  }
+
+  // Before 30 days: gone-twice is blocked, gone-same-issue remains active, user-blocked is blocked.
+  const day10 = runLedger(['context', '--dir', dir, '--now', '2026-01-13T08:00:00+08:00']);
+  assert.equal(day10.status, 0);
+  assert.deepEqual(
+    day10.json.sources.news.map((s) => s.id),
+    ['https://gone-same-issue.example'],
+  );
+  assert.equal(day10.json.sources.recheckDue.length, 0);
+
+  // At 30 local calendar days after 2026-01-03 (2026-02-02): gone-twice enters recheckDue, user-blocked stays blocked forever.
+  const day30 = runLedger(['context', '--dir', dir, '--now', '2026-02-02T08:00:00+08:00']);
+  assert.equal(day30.status, 0);
+  assert.deepEqual(
+    day30.json.sources.recheckDue.map((s) => s.id),
+    ['https://gone-twice.example'],
+  );
+  assert.ok(
+    day30.json.sources.news.some(
+      (s) => s.id === 'https://gone-twice.example' && s.recheckDue === true,
+    ),
+  );
+  assert.ok(!day30.json.sources.news.some((s) => s.id === 'https://user-blocked.example'));
+
+  // Even 120 days later, user block NEVER auto-clears.
+  const day120 = runLedger(['context', '--dir', dir, '--now', '2026-05-05T08:00:00+08:00']);
+  assert.ok(!day120.json.sources.news.some((s) => s.id === 'https://user-blocked.example'));
+  assert.ok(
+    day120.json.sources.blocked.some(
+      (b) => b.id === 'https://user-blocked.example' && b.reason === 'user',
+    ),
+  );
+});
+
+test('ledger rejects signed URLs, fragments, credentials, and unsafe template paths', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-validate-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  for (const badId of [
+    'https://example.com/feed?token=secret123',
+    'https://example.com/feed?X-Amz-Signature=deadbeef',
+    'https://example.com/feed?access_token=abc',
+    'https://example.com/feed?sig=xyz',
+    'https://example.com/feed#section-1',
+    'https://user:pass@example.com/feed',
+  ]) {
+    const res = runLedger([
+      'set-sources',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        confirmed: [{ id: badId, scope: 'all', tier: 0, ref: 'u', at: '2026-12-01T08:00:00Z' }],
+        discovered: [],
+        blocked: [],
+      }),
+    ]);
+    assert.equal(res.status, 1, `Expected rejection for ${badId}`);
+    assert.equal(res.json.code, 'INVALID_SOURCE_ID');
+  }
+
+  for (const badTemplate of [
+    '../evil.css',
+    'templates/../evil.css',
+    '/etc/passwd.css',
+    'templates/a.js',
+  ]) {
+    const res = runLedger([
+      'set-preferences',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        rules: [
+          {
+            scope: 'all',
+            key: 'template',
+            value: badTemplate,
+            ref: 'u',
+            at: '2026-12-01T08:00:00Z',
+          },
+        ],
+      }),
+    ]);
+    assert.equal(res.status, 1, `Expected rejection for template ${badTemplate}`);
+    assert.equal(res.json.code, 'INVALID_INPUT');
+  }
+});
+
+test('ledger fails loudly on corrupt files without modifying original bytes', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-corrupt-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  // Corrupt editions.jsonl
+  const badEditions =
+    '{"v":1,"id":"ok","at":"2026-12-01T08:00:00Z","type":"internalStart","issueId":"2026-12-01"}\n{broken json\n';
+  await writeFile(join(dir, 'note', 'editions.jsonl'), badEditions, 'utf8');
+  const ctxRes = runLedger(['context', '--dir', dir]);
+  assert.equal(ctxRes.status, 1);
+  assert.equal(ctxRes.json.code, 'CORRUPT_LEDGER');
+  assert.equal(ctxRes.json.file, 'note/editions.jsonl');
+  assert.equal(ctxRes.json.line, 2);
+  assert.equal(await readFile(join(dir, 'note', 'editions.jsonl'), 'utf8'), badEditions);
+
+  // Append also refuses to write to corrupt ledger
+  const appendRes = runLedger([
+    'append',
+    '--dir',
+    dir,
+    '--json',
+    JSON.stringify({
+      v: 1,
+      id: 'x',
+      at: '2026-12-02T08:00:00Z',
+      type: 'internalStart',
+      issueId: '2026-12-02',
+    }),
+  ]);
+  assert.equal(appendRes.status, 1);
+  assert.equal(appendRes.json.code, 'CORRUPT_LEDGER');
+  assert.equal(await readFile(join(dir, 'note', 'editions.jsonl'), 'utf8'), badEditions);
+
+  // Restore editions, corrupt sources.md with two json fences
+  await writeFile(join(dir, 'note', 'editions.jsonl'), '', 'utf8');
+  const badSources =
+    '```json\n{"v":1,"confirmed":[],"discovered":[],"blocked":[]}\n```\n\n```json\n{}\n```\n';
+  await writeFile(join(dir, 'note', 'sources.md'), badSources, 'utf8');
+  const srcRes = runLedger(['context', '--dir', dir]);
+  assert.equal(srcRes.status, 1);
+  assert.equal(srcRes.json.code, 'CORRUPT_LEDGER');
+  assert.equal(srcRes.json.file, 'note/sources.md');
+  assert.equal(await readFile(join(dir, 'note', 'sources.md'), 'utf8'), badSources);
+});
+
+test('ledger supports internalStart external lock, idempotent append, lookup normalization, Q&A tracking, and human notes preservation', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-flow-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  // Preserve custom human markdown notes in preferences.md & sources.md
+  await writeFile(
+    join(dir, 'note', 'preferences.md'),
+    '---\nv: 1\nrules: []\n---\n\n# My Notes\n\nKeep this paragraph untouched.\n',
+    'utf8',
+  );
+  assert.equal(
+    runLedger([
+      'set-preferences',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        rules: [
+          {
+            scope: 'all',
+            key: 'topics',
+            value: ['macro', 'systems'],
+            ref: 'user:10',
+            at: '2026-12-20T08:00:00+08:00',
+          },
+          {
+            scope: 'method',
+            key: 'template',
+            value: 'templates/warm.css',
+            ref: 'user:11',
+            at: '2026-12-20T08:05:00+08:00',
+          },
+        ],
+      }),
+    ]).status,
+    0,
+  );
+  const prefsAfter = await readFile(join(dir, 'note', 'preferences.md'), 'utf8');
+  assert.match(prefsAfter, /Keep this paragraph untouched\./);
+
+  // External search allowed before internalStart
+  const beforeLock = runLedger([
+    'check-external-allowed',
+    '--dir',
+    dir,
+    '--issue-id',
+    '2026-12-23',
+  ]);
+  assert.equal(beforeLock.status, 0);
+  assert.equal(beforeLock.json.allowed, true);
+
+  const lockEv = {
+    v: 1,
+    id: 'internalStart:2026-12-23',
+    at: '2026-12-23T08:05:00+08:00',
+    type: 'internalStart',
+    issueId: '2026-12-23',
+  };
+  const append1 = runLedger(['append', '--dir', dir, '--json', JSON.stringify(lockEv)]);
+  assert.equal(append1.status, 0);
+  assert.equal(append1.json.status, 'appended');
+
+  // Idempotent append with same payload
+  const appendDup = runLedger(['append', '--dir', dir, '--json', JSON.stringify(lockEv)]);
+  assert.equal(appendDup.status, 0);
+  assert.equal(appendDup.json.status, 'duplicate');
+
+  // Conflicting payload for same id fails with CONFLICT
+  const appendConflict = runLedger([
+    'append',
+    '--dir',
+    dir,
+    '--json',
+    JSON.stringify({ ...lockEv, issueId: '2026-12-24' }),
+  ]);
+  assert.equal(appendConflict.status, 1);
+  assert.equal(appendConflict.json.code, 'CONFLICT');
+
+  // External search blocked after internalStart
+  const afterLock = runLedger(['check-external-allowed', '--dir', dir, '--issue-id', '2026-12-23']);
+  assert.equal(afterLock.status, 1);
+  assert.equal(afterLock.json.allowed, false);
+  assert.equal(afterLock.json.code, 'ERR_EXTERNAL_LOCKED_AFTER_T2');
+
+  // Append article, issue, question, answered
+  const articleEv = {
+    v: 1,
+    id: 'art:2026-12-23:news',
+    at: '2026-12-23T08:10:00+08:00',
+    type: 'article',
+    articleId: '2026-12-23-news',
+    slot: 'news',
+    title: 'Central Bank Liquidity Shift',
+    path: 'note/issues/2026-12-23-news.html',
+    items: [
+      {
+        eventKey: 'cb-liquidity-2026-q4',
+        topic: 'Macroeconomics',
+        claim: 'Overnight repo facility usage dropped 38% after reserve ratio adjustment.',
+        sources: [
+          {
+            url: 'https://EXAMPLE.org/report/2026/?utm_source=newsletter&b=2&a=1#summary',
+            date: '2026-12-22',
+            locator: 'Section 3',
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal(runLedger(['append', '--dir', dir, '--json', JSON.stringify(articleEv)]).status, 0);
+  assert.equal(
+    runLedger([
+      'append',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        id: 'q:1',
+        at: '2026-12-23T09:00:00+08:00',
+        type: 'question',
+        articleId: '2026-12-23-news',
+        ref: 'chat:1',
+        text: 'How does this compare to 2019 repo spike?',
+      }),
+    ]).status,
+    0,
+  );
+  assert.equal(
+    runLedger([
+      'append',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        id: 'q:2',
+        at: '2026-12-23T09:10:00+08:00',
+        type: 'question',
+        articleId: '2026-12-23-news',
+        ref: 'chat:2',
+        text: 'Will this affect Treasury bill spreads?',
+      }),
+    ]).status,
+    0,
+  );
+  assert.equal(
+    runLedger([
+      'append',
+      '--dir',
+      dir,
+      '--json',
+      JSON.stringify({
+        v: 1,
+        id: 'ans:1',
+        at: '2026-12-23T09:20:00+08:00',
+        type: 'answered',
+        questionId: 'q:1',
+        answerRef: 'chat:reply-1',
+      }),
+    ]).status,
+    0,
+  );
+
+  // Lookup normalizes tracking parameters, host casing, param order, and trailing slash
+  const lookupUrl = runLedger([
+    'lookup',
+    '--dir',
+    dir,
+    '--url',
+    'https://example.org/report/2026?a=1&b=2&fbclid=xyz',
+  ]);
+  assert.equal(lookupUrl.status, 0);
+  assert.equal(lookupUrl.json.matches.length, 1);
+  assert.deepEqual(lookupUrl.json.matches[0].matchedBy, ['url']);
+
+  const lookupKey = runLedger(['lookup', '--dir', dir, '--event-key', 'CB-LIQUIDITY-2026-Q4']);
+  assert.equal(lookupKey.status, 0);
+  assert.equal(lookupKey.json.matches.length, 1);
+  assert.deepEqual(lookupKey.json.matches[0].matchedBy, ['eventKey']);
+
+  const ctx = runLedger([
+    'context',
+    '--dir',
+    dir,
+    '--issue-id',
+    '2026-12-23',
+    '--now',
+    '2026-12-23T10:00:00+08:00',
+  ]);
+  assert.equal(ctx.status, 0);
+  assert.equal(ctx.json.currentIssue.internalLocked, true);
+  assert.deepEqual(
+    ctx.json.openQuestions.map((q) => q.id),
+    ['q:2'],
+  );
+  assert.equal(ctx.json.preferences.active.method.template, 'templates/warm.css');
+  assert.deepEqual(ctx.json.preferences.active.all.topics, ['macro', 'systems']);
+});

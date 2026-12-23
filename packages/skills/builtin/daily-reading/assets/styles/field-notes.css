@@ -1,0 +1,42 @@
+/* Register: field-notes — Structured observation log, timeline rail & counterexamples */
+:root {
+  --dr-bg: #f6f7f4;
+  --dr-surface: #ffffff;
+  --dr-surface-alt: #ecefe9;
+  --dr-ink: #1f2421;
+  --dr-ink-muted: #546159;
+  --dr-accent: #2f634a;
+  --dr-accent-soft: #e4f0e9;
+  --dr-border: #d6ddd6;
+  --dr-code-bg: #e9eee8;
+  --dr-radius: 6px;
+  --dr-line-height: 1.76;
+}
+
+.dr-article[data-register='field-notes'] .dr-masthead {
+  font-family: var(--dr-font-mono);
+  border-bottom: 1px dashed var(--dr-border);
+}
+
+.dr-article[data-register='field-notes'] section {
+  padding-left: 16px;
+  border-left: 2px solid var(--dr-border);
+}
+
+.dr-article[data-register='field-notes'] section > h2 {
+  position: relative;
+  color: var(--dr-accent);
+  font-size: clamp(1.08rem, 3vw, 1.25rem);
+}
+
+.dr-article[data-register='field-notes'] blockquote {
+  background-color: var(--dr-surface);
+  border: 1px solid var(--dr-border);
+  border-left: 3px solid var(--dr-accent);
+}
+
+@media (max-width: 400px) {
+  .dr-article[data-register='field-notes'] section {
+    padding-left: 12px;
+  }
+}

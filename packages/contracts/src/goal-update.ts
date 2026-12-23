@@ -79,6 +79,7 @@ export interface ProgressMetaV1 {
   emoji?: string;
   goalSessionId?: string;
   taskId?: string;
+  readonly idempotencyKey?: string;
   cover?: ProgressCoverMeta;
   attachments?: readonly ProgressAttachmentMeta[];
   requestDigest?: string;
