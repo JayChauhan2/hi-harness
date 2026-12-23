@@ -1,4 +1,4 @@
-# 选源、时效与原文核验规范（`sources.md`）
+# 选源、获取方式、时效与原文核验规范（`sources.md`）
 
 `daily-reading` 面向高价值、与读者判断直接相关的知识输入，**绝不仅限于 AI 或单一技术圈**。选题始终遵循活的内容 Spec（`note/preferences.md` + `note/sources.md`），先看读者需求再扫当天实时热源，并回溯一手原文核实事实。
 
@@ -6,25 +6,77 @@
 
 1. 先执行现有读账步骤（`ledger.mjs context`），读取 `preferences.md`、`sources.md` 与 `editions.jsonl`。
 2. 缺少显式偏好时，**只查当前已授权可见的用户记忆、目标摘要和近期本人提问**；优先用用户明确要求，其次用反复出现的任务推断 1–2 个主关注域，推断结果**只影响当期排序**，不擅自写入长期 Spec。
-3. 无足够画像证据时，默认同时看三组方向：**大模型与智能助手、工程与产品、商业与社会**。若用户明确关注其他领域，以该领域的实时榜单和一手原始发布替换其中一组。
+3. 无足够画像证据时，默认同时看三组方向：**大模型/AI Agent 与工程实践、产品/设计与商业科技、跨界/宏观与社会**。若用户明确关注其他领域，以该领域的官方 RSS、榜单和一手原始发布替换其中一组。
 4. **冷启动不拿孤立论文当头条**。用户明确的限源（如 `sourceMode: confirmedOnly`）、屏蔽（`blocked`）及权限边界始终优先。
 
-## 2. 默认三组实时热源入口与初筛规则
+## 2. 获取方式优先级与三组默认来源矩阵
 
-| 分组                           | 首选与备选实时入口                                                                                                                           | 初筛取回字段与核验线索                                                         |
-| ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| **大模型、智能助手、工程实践** | [Hacker News](https://news.ycombinator.com/)、[V2EX 今日热门](https://www.v2ex.com/?tab=hot)、[GitHub Trending](https://github.com/trending) | 帖龄、分数、评论量、当日榜位；沿链接找实际版本发布、官方博客、RFC 或仓库变更   |
-| **产品、商业与科技大事**       | [Techmeme Top News](https://www.techmeme.com/)、[IT之家](https://www.ithome.com/)、[Product Hunt](https://www.producthunt.com/)              | 头条、独立报道与新品讨论；隐藏票数按未知处理，回溯官方公告、财报或产品更新日志 |
-| **跨界、消费与社会**           | [百度实时热搜](https://top.baidu.com/board?tab=realtime)、[Google News](https://news.google.com/) 或相同地区综合头条                         | 榜位和最近触发事件；回查官方公告、公共统计、监管文件或原始调查报告             |
+### 获取方式优先级（RSS/Atom 优先，浏览器辅助兜底，禁写临时爬虫）
+
+1. **第一优先（最稳、免爬虫、省上下文）**：优先直接读取官方或高稳 **RSS / Atom XML** 或公开只读 JSON 接口（不撞反爬、无需解析整页 HTML）。
+2. **第二顺位（浏览器辅助直读，禁止手写脆弱爬虫）**：遇到 JS 动态渲染页面、热榜聚合页（如 `aihot.news/en`、`rebang.today`、`latepost.com`）或普通抓取返回 `403` 时，若当前运行环境可用**浏览器操作工具（如 `ego-browser` / `ego-lite`、`browser-use` 或内置浏览器工具）**，优先直接用浏览器打开读取页面内容与配图线索；**严禁为了绕过页面渲染而临时手写复杂 HTML 爬虫脚本**。
+3. **优雅降级**：若无浏览器工具或页面仍不可读，直接记录 `coverage(result: "unreadable")` 并立即切换同组备选官方 RSS 入口，绝不死磕阻塞。
+
+### 组 1 · 大模型、AI Agent 与工程实践
+
+- **官方一手 RSS / Atom（最稳、免爬虫）**：
+  - OpenAI 官方动态：`https://openai.com/news/rss.xml`（兼容 `openai.com/blog/rss.xml`）
+  - Google DeepMind 官方博客：`https://deepmind.google/blog/rss.xml`
+  - Hugging Face 官方博客：`https://huggingface.co/blog/feed.xml`
+  - NVIDIA 开发者博客：`https://developer.nvidia.com/blog/feed`
+  - Cloudflare 工程博客：`https://blog.cloudflare.com/rss/`
+  - GitHub 官方博客：`https://github.blog/feed/`
+  - 美团技术团队：`https://tech.meituan.com/atom.xml`
+- **高信噪策展、社区热榜与中文 AI 发现源**：
+  - Hacker News 头版 RSS：`https://hnrss.org/frontpage`
+  - 阮一峰博客 / 周刊 Atom：`https://www.ruanyifeng.com/blog/atom.xml`
+  - V2EX 今日热门 JSON：`https://www.v2ex.com/api/topics/hot.json`
+  - GitHub Trending：`https://github.com/trending`
+  - Simon Willison（AI/Agent 工程）：`https://simonwillison.net/atom/everything/`
+  - Sebastian Raschka（AI 研究拆解）：`https://magazine.sebastianraschka.com/feed`
+  - 中文 AI 快讯发现（`wechat2rss`，仅作发现线索，写事实须回溯一手原文）：
+    - 新智元：`https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml`
+    - 量子位：`https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml`
+    - 机器之心：`https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml`
+- **浏览器辅助热榜（有 `ego-browser` / `ego-lite` / `browser-use` 时直读）**：
+  - AIHot.news：`https://aihot.news/en`
+
+### 组 2 · 产品、设计与商业科技大事
+
+- **官方 / 高稳 RSS**：
+  - Techmeme Top News：`https://www.techmeme.com/feed.xml`
+  - MIT Technology Review：`https://www.technologyreview.com/feed/`
+  - Nielsen Norman Group（NN/g，顶级产品/UX 研究）：`https://www.nngroup.com/feed/rss/`
+  - Stripe 官方博客：`https://stripe.com/blog/feed.rss`
+  - Stratechery（商业战略）：`https://stratechery.com/feed/`
+  - 少数派（中文产品与工具）：`https://sspai.com/feed`
+  - 极客公园（`wechat2rss` 发现线索）：`https://wechat2rss.xlab.app/feed/1a5aec98e71c707c8ca092bc2c255b9d4bac477d.xml`
+- **深度商业一线（必要时浏览器辅助读正文）**：
+  - 晚点 LatePost：`https://www.latepost.com/`
+
+### 组 3 · 跨界、宏观经济、社会与综合热点
+
+- **官方 / 高稳 RSS**：
+  - CNBC 国际财经与宏观：`https://www.cnbc.com/id/100727362/device/rss/rss.html`
+  - 国家统计局最新发布：`https://www.stats.gov.cn/sj/zxfb/rss.xml`
+  - 雪球今日话题官方 RSS（高信噪中文资本市场与行业讨论发现源；具体财报或公司数据主张须回溯公告/一手原文核实）：`https://xueqiu.com/hots/topic/rss`
+  - Google News 头条：`https://news.google.com/rss`
+  - Solidot 奇客：`https://www.solidot.org/index.rss`
+- **综合中文热榜（JS 渲染页有浏览器工具时直读，不写爬虫）**：
+  - 热榜今日：`https://rebang.today/`
+  - 百度实时热搜：`https://top.baidu.com/board?tab=realtime`
+
+### 初筛与扩展口径
 
 - **主关注域补位**：在默认三组之外为主关注域补一个独立入口；空画像或关注 AI、工程的读者必须主动检查大模型和智能助手的重要变化，但不强制它们必须占一条。
 - **跨领域一手源参考**：商业/经济/战略优先核财报、致股东信、央行/监管/统计文件与结构性长评；产品/消费优先核产品更新日志、政策原文与一手数据；社会/科学/政策优先核同行评审期刊、预印本与法规文本；设计/工艺优先核设计系统规范与一手案例阐述；工程/系统/AI 优先核官方工程博客、RFC、事故 Post-mortem 与基准方法论。
-- **初筛口径**：
-  - 列表初筛只取标题、事件时间、榜单与可见信号、原作线索；
+- **初筛规则**：
+  - 列表/Feed 初筛只取标题、事件时间、榜单与可见信号、原作线索；
   - 按**同一发布 / 行动 / 数据变更**合并，多家转发同一通稿只算一个来源；
   - 平台内只看相对位置，**跨平台不加总点赞/分数**；
-  - 热搜与榜单只用于验证关注度，**任何具体主张必须回溯并读过一手原文**；
+  - 热搜、榜单与二次快讯只用于验证关注度，**任何具体主张必须回溯并读过一手原文**；
   - 明确影响读者成本、工作方式或关键选择的一手变更，即使刚发布尚无票数也进入候选比较（但不得宣称“已成热议”）。
+- **扩展长期订阅源**：当用户明确提出新增长期关注源时，可参考 `https://wechat2rss.xlab.app/list/all.html` 或精选公开 OPML / RSS 目录挑选稳定订阅地址，但**必须先呈现 Spec Diff 并经用户确认后**再写入 `note/sources.md` 的 `confirmed`，绝不自动擅自添加。
 
 ## 3. 先做漏选检查（主关注域防漏）
 
@@ -45,7 +97,7 @@
 
 ## 5. 预算拆分（发现 vs 原文核实）
 
-- **发现预算（列表扫描）**：默认扫 **4 个列表**，最多 **6 个**（含失败与替补入口），每页只看前 **10 条**元数据；列表扫描不占原文核验额度，**一旦点开详情页核实即计入深读额度**。
+- **发现预算（列表 / RSS 扫描）**：默认扫 **4 个列表**，最多 **6 个**（含失败与替补入口），每个 Feed / 列表页只看前 **10 条**元数据；**读取 RSS / Atom 订阅列表计入发现列表扫描，不占原文核验额度**，但**一旦点开链接的一手原文 URL 核实事实即计入深读额度**。
 - **核实预算（原文深读）**：单期两篇合计仍严格限制**最多 6 次深读原文**（建议分配：`news` 留 3 次、`method` 留 2 次、预留 1 次用于补证或替换）。
   - 请求失败照常计次；
   - 复用本期已读原文不再重复请求；

@@ -79,22 +79,55 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(layoutMd, /\.dr-hero/);
   assert.match(layoutMd, /800 KiB/);
 
-  // Freshness, real-time discovery entrypoints, omission check, and T2 append slot in sources.md
+  // Freshness, RSS-first / browser-assisted no-scraper discipline, verified sources, omission check, and T2 append slot in sources.md
   const sourcesMd = await readSkillFile(workspace, 'daily-reading', 'sources.md', {
     source: 'builtin',
   });
+  assert.match(sourcesMd, /获取方式优先级/);
+  assert.match(sourcesMd, /RSS \/ Atom XML/);
+  assert.match(sourcesMd, /ego-browser/);
+  assert.match(sourcesMd, /ego-lite/);
+  assert.match(sourcesMd, /browser-use/);
+  assert.match(sourcesMd, /严禁为了绕过页面渲染而临时手写复杂 HTML 爬虫脚本/);
+  assert.match(sourcesMd, /读取 RSS \/ Atom 订阅列表计入发现列表扫描，不占原文核验额度/);
   for (const url of [
-    'https://news.ycombinator.com/',
-    'https://www.v2ex.com/?tab=hot',
+    'https://openai.com/news/rss.xml',
+    'https://deepmind.google/blog/rss.xml',
+    'https://huggingface.co/blog/feed.xml',
+    'https://developer.nvidia.com/blog/feed',
+    'https://blog.cloudflare.com/rss/',
+    'https://github.blog/feed/',
+    'https://tech.meituan.com/atom.xml',
+    'https://hnrss.org/frontpage',
+    'https://www.ruanyifeng.com/blog/atom.xml',
+    'https://www.v2ex.com/api/topics/hot.json',
     'https://github.com/trending',
-    'https://www.techmeme.com/',
-    'https://www.ithome.com/',
-    'https://www.producthunt.com/',
+    'https://simonwillison.net/atom/everything/',
+    'https://magazine.sebastianraschka.com/feed',
+    'https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml',
+    'https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml',
+    'https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml',
+    'https://aihot.news/en',
+    'https://www.techmeme.com/feed.xml',
+    'https://www.technologyreview.com/feed/',
+    'https://www.nngroup.com/feed/rss/',
+    'https://stripe.com/blog/feed.rss',
+    'https://stratechery.com/feed/',
+    'https://sspai.com/feed',
+    'https://wechat2rss.xlab.app/feed/1a5aec98e71c707c8ca092bc2c255b9d4bac477d.xml',
+    'https://www.latepost.com/',
+    'https://www.cnbc.com/id/100727362/device/rss/rss.html',
+    'https://www.stats.gov.cn/sj/zxfb/rss.xml',
+    'https://xueqiu.com/hots/topic/rss',
+    'https://news.google.com/rss',
+    'https://www.solidot.org/index.rss',
+    'https://rebang.today/',
     'https://top.baidu.com/board?tab=realtime',
-    'https://news.google.com/',
+    'https://wechat2rss.xlab.app/list/all.html',
   ]) {
-    assert.ok(sourcesMd.includes(url), `sources.md must include discovery entrypoint ${url}`);
+    assert.ok(sourcesMd.includes(url), `sources.md must include verified source ${url}`);
   }
+  assert.doesNotMatch(sourcesMd, /xgo\.ing|rsshub|anyfeeder/i);
   assert.match(sourcesMd, /72 小时/);
   assert.match(sourcesMd, /168 小时/);
   assert.match(sourcesMd, /先做漏选检查/);
