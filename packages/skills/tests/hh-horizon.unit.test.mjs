@@ -32,6 +32,10 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.equal(hz.source, 'builtin');
   assert.match(hz.description, /持续追踪多领域最新高价值资讯与深度洞见/);
   assert.match(hz.description, /按需专题调研简报/);
+  assert.match(
+    hz.description,
+    /须在 Goal 会话目录执行，主聊仅建目标与委派、严禁代跑或 webSearch 凑数/,
+  );
   assert.match(hz.contentHash, /^[a-f0-9]{64}$/);
 
   const enabled = await enabledSkills(workspace);
@@ -71,6 +75,22 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.ok(
     skillLineCount >= 90 && skillLineCount <= 140,
     `SKILL.md must stay between 90 and 140 lines as the 6-step executable Runbook, got ${skillLineCount} lines`,
+  );
+
+  // Main Chat anti-hijack delegation rule must sit at the very top of SKILL.md
+  assert.match(doc.content, /【主聊入口铁律（Main Chat 必读）】/);
+  assert.match(doc.content, /主聊严禁代跑首期 \/ 严禁顺手 `webSearch` 交差/);
+  assert.match(doc.content, /绝对禁止.*`webSearch`/);
+  assert.match(doc.content, /禁止.*由 Main 负责/);
+  assert.match(
+    doc.content,
+    /`description`、`rules` 和 `schedule` 指令中均明确写入「使用 hh-horizon 技能」/,
+  );
+  assert.match(doc.content, /立即读取 `skill\("hh-horizon"\)` 并执行第 1–6 步/);
+  assert.ok(
+    doc.content.indexOf('【主聊入口铁律（Main Chat 必读）】') <
+      doc.content.indexOf('## 交付契约与全局铁律'),
+    'Main Chat anti-hijack rule must precede the completion contract',
   );
 
   // Cross-model 6-Step Runbook & completion contract checks in SKILL.md
