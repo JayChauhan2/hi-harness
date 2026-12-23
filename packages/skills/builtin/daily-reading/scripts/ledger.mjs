@@ -1018,10 +1018,13 @@ function computeActivePreferences(rules) {
     };
     const applicable = rules.filter((r) => r.scope === 'all' || r.scope === slot);
     // Apply 'all' rules first, then slot-specific overrides so slot rules win on scalars.
-    const ordered = [
-      ...applicable.filter((r) => r.scope === 'all'),
-      ...applicable.filter((r) => r.scope === slot),
-    ];
+    const ordered =
+      slot === 'all'
+        ? applicable
+        : [
+            ...applicable.filter((r) => r.scope === 'all'),
+            ...applicable.filter((r) => r.scope === slot),
+          ];
     for (const r of ordered) {
       if (r.key === 'sourceMode') out.sourceMode = r.value;
       else if (r.key === 'language') out.language = r.value;

@@ -153,7 +153,19 @@ export async function resolveOwnedGoalArtifactPath(
   const [goalId, ...rest] = segments;
   if (!goalId || goalId === '.' || goalId === '..') return null;
   if (!(await fallback.isOwnedGoal(goalId))) return null;
-  return { root: canonicalGoalsRoot, relative: path.join(goalId, ...rest) };
+  const goalDir = path.join(canonicalGoalsRoot, goalId);
+  const canonicalGoalDir = await canonicalWorkspaceRoot(goalDir).catch((e: unknown) => {
+    if (e instanceof WorkspaceReadError && e.code === 'not_found') return undefined;
+    throw e;
+  });
+  if (!canonicalGoalDir) return null;
+  if (
+    path.dirname(canonicalGoalDir) !== canonicalGoalsRoot ||
+    path.basename(canonicalGoalDir) !== goalId
+  ) {
+    return null;
+  }
+  return { root: canonicalGoalDir, relative: path.join(...rest) };
 }
 export async function resolveGeneratedImagePath(
   filename: string,

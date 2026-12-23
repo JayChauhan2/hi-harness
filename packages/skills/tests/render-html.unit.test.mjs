@@ -264,6 +264,14 @@ test('render-html compiles all 4 registers x 2 languages with strict offline, CS
       assert.match(html, /@media \(max-width: 600px\)/);
       assert.match(html, /@media \(max-width: 400px\)/);
       assert.match(html, /<div class="dr-table-wrap"><table>/);
+
+      if (register === 'method') {
+        // Step-circle styles must scope strictly to section > ol so footer .dr-ref-list stays clean.
+        assert.match(html, /\.dr-article\[data-register='method'\] section > ol\s*\{/);
+        assert.match(html, /\.dr-article\[data-register='method'\] section > ol > li\s*\{/);
+        assert.match(html, /\.dr-article\[data-register='method'\] section > ol > li::before\s*\{/);
+        assert.doesNotMatch(html, /\.dr-article\[data-register='method'\] ol(?:\s|>)/);
+      }
     }
   }
 });

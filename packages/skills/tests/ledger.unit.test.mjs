@@ -789,3 +789,62 @@ test('ledger supports internalStart external lock, idempotent append, lookup nor
   assert.equal(ctx.json.preferences.active.method.template, 'templates/warm.css');
   assert.deepEqual(ctx.json.preferences.active.all.topics, ['macro', 'systems']);
 });
+
+test('ledger computeActivePreferences does not duplicate scope=all instructions while preserving slot inheritance order', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'dr-ledger-pref-dedup-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const prefsPayload = {
+    v: 1,
+    rules: [
+      {
+        scope: 'all',
+        key: 'instruction',
+        value: 'Lead with primary evidence and concrete tradeoffs.',
+        ref: 'user:1',
+        at: '2026-12-20T08:00:00+08:00',
+      },
+      {
+        scope: 'news',
+        key: 'instruction',
+        value: 'Explain the single hardest concept with a relatable analogy.',
+        ref: 'user:2',
+        at: '2026-12-20T08:01:00+08:00',
+      },
+      {
+        scope: 'method',
+        key: 'instruction',
+        value: 'Include at least one counterexample and applicability boundary.',
+        ref: 'user:3',
+        at: '2026-12-20T08:02:00+08:00',
+      },
+    ],
+  };
+  assert.equal(
+    runLedger(['set-preferences', '--dir', dir, '--json', JSON.stringify(prefsPayload)]).status,
+    0,
+  );
+
+  const ctx = runLedger(['context', '--dir', dir, '--now', '2026-12-23T08:00:00+08:00']);
+  assert.equal(ctx.status, 0);
+  assert.equal(ctx.json.preferences.active.all.instructions.length, 1);
+  assert.deepEqual(
+    ctx.json.preferences.active.all.instructions.map((item) => item.value),
+    ['Lead with primary evidence and concrete tradeoffs.'],
+  );
+  assert.deepEqual(
+    ctx.json.preferences.active.news.instructions.map((item) => item.value),
+    [
+      'Lead with primary evidence and concrete tradeoffs.',
+      'Explain the single hardest concept with a relatable analogy.',
+    ],
+  );
+  assert.deepEqual(
+    ctx.json.preferences.active.method.instructions.map((item) => item.value),
+    [
+      'Lead with primary evidence and concrete tradeoffs.',
+      'Include at least one counterexample and applicability boundary.',
+    ],
+  );
+});

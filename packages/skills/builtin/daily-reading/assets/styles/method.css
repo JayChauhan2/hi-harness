@@ -26,13 +26,13 @@
   margin-top: 26px;
 }
 
-.dr-article[data-register='method'] ol {
+.dr-article[data-register='method'] section > ol {
   counter-reset: dr-step;
   list-style: none;
   padding-left: 0;
 }
 
-.dr-article[data-register='method'] ol > li {
+.dr-article[data-register='method'] section > ol > li {
   counter-increment: dr-step;
   position: relative;
   padding: 10px 12px 10px 42px;
@@ -42,7 +42,7 @@
   background-color: var(--dr-surface);
 }
 
-.dr-article[data-register='method'] ol > li::before {
+.dr-article[data-register='method'] section > ol > li::before {
   content: counter(dr-step);
   position: absolute;
   left: 12px;
