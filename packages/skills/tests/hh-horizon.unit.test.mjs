@@ -228,10 +228,13 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     'https://huggingface.co/blog/feed.xml',
     'https://simonwillison.net/atom/everything/',
     'https://magazine.sebastianraschka.com/feed',
+    'https://aihot.news/feed.xml',
+    'https://aihot.news/feed/daily.xml',
+    'https://aihot.news/api/v1/agent/daily',
+    'https://aihot.news/agent?tab=rss',
     'https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml',
     'https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml',
     'https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml',
-    'https://aihot.news/en',
     // 2) 软件工程、系统架构 & 开源生态（非厂商卖货）
     'https://hnrss.org/frontpage',
     'https://www.ruanyifeng.com/blog/atom.xml',
@@ -273,7 +276,7 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   ]) {
     assert.ok(sourcesMd.includes(url), `sources.md must include verified source ${url}`);
   }
-  // Self-interested commercial SaaS/cloud/infra vendor product blogs and stale feeds must NOT appear in default sources.md
+  // Self-interested commercial SaaS/cloud/infra vendor product blogs, stale feeds, and deprecated 403 browser-only endpoints must NOT appear in default sources.md
   for (const excludedSource of [
     'blog.cloudflare.com',
     'vercel.com/atom',
@@ -281,11 +284,12 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     'github.blog/feed',
     'stripe.com/blog',
     'qwenlm.github.io',
+    'aihot.news/en',
   ]) {
     assert.equal(
       sourcesMd.includes(excludedSource),
       false,
-      `sources.md must exclude commercial vendor blog or stale feed ${excludedSource}`,
+      `sources.md must exclude commercial vendor blog, stale feed, or deprecated endpoint ${excludedSource}`,
     );
   }
   assert.doesNotMatch(sourcesMd, /xgo\.ing|rsshub|anyfeeder/i);
