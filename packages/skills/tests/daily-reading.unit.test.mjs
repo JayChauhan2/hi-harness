@@ -79,7 +79,7 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(layoutMd, /\.dr-hero/);
   assert.match(layoutMd, /800 KiB/);
 
-  // Freshness, RSS-first / browser-assisted no-scraper discipline, verified sources, omission check, and T2 append slot in sources.md
+  // Freshness, RSS-first / browser-assisted no-scraper discipline, 6-domain catalog, expansion portals, and T2 append slot in sources.md
   const sourcesMd = await readSkillFile(workspace, 'daily-reading', 'sources.md', {
     source: 'builtin',
   });
@@ -90,39 +90,62 @@ test('daily-reading built-in skill is discovered with valid metadata, assets, an
   assert.match(sourcesMd, /browser-use/);
   assert.match(sourcesMd, /严禁为了绕过页面渲染而临时手写复杂 HTML 爬虫脚本/);
   assert.match(sourcesMd, /读取 RSS \/ Atom 订阅列表计入发现列表扫描，不占原文核验额度/);
+  assert.match(sourcesMd, /基线源池，而非每期全部扫一遍的清单/);
+  assert.match(sourcesMd, /中文 AI 核心实时发现源（重要）/);
+  assert.match(sourcesMd, /可扩展源门户站（Discovery & Expansion Portals）/);
   for (const url of [
+    // 1) 大模型 & AI 前沿
     'https://openai.com/news/rss.xml',
     'https://deepmind.google/blog/rss.xml',
+    'https://blog.google/innovation-and-ai/technology/ai/rss/',
     'https://huggingface.co/blog/feed.xml',
     'https://developer.nvidia.com/blog/feed',
-    'https://blog.cloudflare.com/rss/',
-    'https://github.blog/feed/',
-    'https://tech.meituan.com/atom.xml',
-    'https://hnrss.org/frontpage',
-    'https://www.ruanyifeng.com/blog/atom.xml',
-    'https://www.v2ex.com/api/topics/hot.json',
-    'https://github.com/trending',
     'https://simonwillison.net/atom/everything/',
     'https://magazine.sebastianraschka.com/feed',
     'https://wechat2rss.xlab.app/feed/ede30346413ea70dbef5d485ea5cbb95cca446e7.xml',
     'https://wechat2rss.xlab.app/feed/7131b577c61365cb47e81000738c10d872685908.xml',
     'https://wechat2rss.xlab.app/feed/51e92aad2728acdd1fda7314be32b16639353001.xml',
     'https://aihot.news/en',
+    // 2) 软件工程、系统架构 & 开源生态
+    'https://hnrss.org/frontpage',
+    'https://www.ruanyifeng.com/blog/atom.xml',
+    'https://www.v2ex.com/api/topics/hot.json',
+    'https://github.com/trending',
+    'https://blog.cloudflare.com/rss/',
+    'https://github.blog/feed/',
+    'https://vercel.com/atom',
+    'https://tech.meituan.com/atom.xml',
+    'https://martinfowler.com/feed.atom',
+    'https://newsletter.pragmaticengineer.com/feed',
+    // 3) 产品、增长 & 设计工艺
+    'https://www.nngroup.com/feed/rss/',
+    'https://www.lennysnewsletter.com/feed',
+    'https://stripe.com/blog/feed.rss',
+    'https://sspai.com/feed',
+    'https://www.smashingmagazine.com/feed/',
+    // 4) 商业战略 & 科技行业要闻
     'https://www.techmeme.com/feed.xml',
     'https://www.technologyreview.com/feed/',
-    'https://www.nngroup.com/feed/rss/',
-    'https://stripe.com/blog/feed.rss',
     'https://stratechery.com/feed/',
-    'https://sspai.com/feed',
     'https://wechat2rss.xlab.app/feed/1a5aec98e71c707c8ca092bc2c255b9d4bac477d.xml',
     'https://www.latepost.com/',
-    'https://www.cnbc.com/id/100727362/device/rss/rss.html',
+    // 5) 金融、宏观经济 & 资本市场
     'https://www.stats.gov.cn/sj/zxfb/rss.xml',
     'https://xueqiu.com/hots/topic/rss',
-    'https://news.google.com/rss',
+    'https://www.cnbc.com/id/100727362/device/rss/rss.html',
+    'https://feeds.bbci.co.uk/news/business/rss.xml',
+    // 6) 科学、人文、思维与跨界视野
+    'https://www.quantamagazine.org/feed/',
+    'https://aeon.co/feed.rss',
+    'https://fs.blog/feed/',
+    'https://arstechnica.com/feed/',
     'https://www.solidot.org/index.rss',
+    'https://news.google.com/rss',
+    'https://feeds.bbci.co.uk/news/world/rss.xml',
     'https://rebang.today/',
     'https://top.baidu.com/board?tab=realtime',
+    // 可扩展源门户站
+    'https://github.com/xiangyugongzuoliu/awesome-rss-feeds-list',
     'https://wechat2rss.xlab.app/list/all.html',
   ]) {
     assert.ok(sourcesMd.includes(url), `sources.md must include verified source ${url}`);
