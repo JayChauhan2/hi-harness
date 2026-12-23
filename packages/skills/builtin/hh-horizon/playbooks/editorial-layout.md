@@ -104,17 +104,16 @@
 
 ### 原文图片安全抓取与压缩（`fetch-image.mjs`，须在 T2 锁前运行）
 
-所有公网图片必须经 `fetch-image.mjs` 下载校验与压缩后再通过 `<img data-local-src>` 内嵌（**严格在写入 `internalStart` T2 锁前执行**）：
+所有公网图片必须经 `fetch-image.mjs` 下载校验与压缩后再通过 `<img data-local-src>` 内嵌（**严格在写入 `internalStart` T2 锁前执行**）；优先使用 `--batch` 并发批量抓取（自动按图数缩放字节预算：1–5 张 110 KiB / 1080px，6–12 张 50 KiB / 840px，13+ 张 35 KiB / 760px）：
 
 ```sh
-# 1a) 单篇 1–5 张图时：HTML 内嵌图默认预算（宽度 <= 960px，体积 <= 110 KiB）
+# 1) 推荐：并发批量抓取正文配图与按栏目封面（manifest.json 为 [{"url":"...","out":"...","maxWidth?":1280,"maxBytes?":250000}]）
 node "<skill-root>/scripts/fetch-image.mjs" \
-  --url "https://example.org/article/figure.jpg" \
-  --out "note/drafts/<issueId>/img-1.jpg" \
+  --batch "note/drafts/<issueId>/manifest.json" \
   --dir . \
-  --issue-id "<issueId>"
+  --issue-id "<issueId>" > "note/drafts/<issueId>/images.json"
 
-# 1b) 单篇 6–12 张图时（如 5 条资讯 × 2–3 张图）：采用紧凑压缩预算（宽度 <= 840px，体积 <= 50 KiB），确保 Base64 (+33%) 后总 HTML 稳压 920 KiB 内
+# 2) 单张调试或定向重抓（单篇 6–12 张图时附 --max-width 840 --max-bytes 50000；封面可附 --max-width 1280 --max-bytes 250000）
 node "<skill-root>/scripts/fetch-image.mjs" \
   --url "https://example.org/article/chart.jpg" \
   --out "note/drafts/<issueId>/img-2.jpg" \
@@ -122,15 +121,6 @@ node "<skill-root>/scripts/fetch-image.mjs" \
   --issue-id "<issueId>" \
   --max-width 840 \
   --max-bytes 50000
-
-# 2) 按栏目动态 Feed 封面头图（高清预算：宽度 <= 1280px，体积 <= 250 KiB，存入持久化 issues/ 路径）
-node "<skill-root>/scripts/fetch-image.mjs" \
-  --url "https://example.org/article/hero.jpg" \
-  --out "note/issues/<issueId>-<slot>-cover.jpg" \
-  --dir . \
-  --issue-id "<issueId>" \
-  --max-width 1280 \
-  --max-bytes 250000
 ```
 
 - **智能 Base64 字节预算（严守 920 KiB 上限）**：Base64 编码会带来约 +33% 膨胀，Desktop 预览硬上限为 1 MiB（`1,048,576` 字节），`render-html.mjs` 强制硬上限为 **920 KiB（`942,080` 字节，保留 104 KiB 安全余量）**：
@@ -151,15 +141,18 @@ node "<skill-root>/scripts/fetch-image.mjs" \
 - `fill` / `stroke` 仅允许纯色值（`none`、`currentColor`、`#hex`、`rgb(...)`、`rgba(...)` 或安全命名纯色）；所有坐标与尺寸必须为有限数值。
 - 严格禁止：`<foreignObject>`、`<animate*>`、`<set>`、`<use>`、`<script>`、`url(...)`、任何事件属性或外链。
 
-## 5. 编译命令与自修上限
+## 5. 严格编译命令（`--strict`）与自修上限
 
 ```sh
 node "<skill-root>/scripts/render-html.mjs" \
   --src "note/drafts/<issueId>/<slot>.src.html" \
   --meta "note/drafts/<issueId>/<slot>.meta.json" \
-  --out "note/drafts/<issueId>/<slot>.html" \
-  --note-dir "note"
+  --out "note/issues/<issueId>-<slot>.html" \
+  --note-dir "note" \
+  --strict
 ```
+
+- `--strict` 会执行确定性 `qaAudit`（拦截幕后词露馅、百科点名、高频中文 AI 套话/标题党词与单节 `news`），并返回无阻断告警（如 `news` 零图、密集数字段、非扁平路径）与字节占比统计。
 
 - 若用户在 `preferences.md` 中确认启用了自定义模板，附加 `--user-css "templates/<name>.css"`。
 - **自修上限**：单篇编译报错时**最多自修 1 次**：

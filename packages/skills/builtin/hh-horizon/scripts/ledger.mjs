@@ -1713,6 +1713,229 @@ async function cmdCheckExternalAllowed(noteDir, flags) {
 }
 
 const SAFE_ISSUE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/;
+const MAX_COMPILED_HTML_BYTES = 942_080; // 920 KiB
+
+function extractPlannedSlotsFromPlan(plan) {
+  const omittedSet = new Set();
+  if (Array.isArray(plan.omitted)) {
+    for (const entry of plan.omitted) {
+      if (typeof entry === 'string' && SLOTS.has(entry)) omittedSet.add(entry);
+      else if (isPlainObject(entry) && SLOTS.has(entry.slot)) omittedSet.add(entry.slot);
+    }
+  }
+  const isMarkedOmitted = (val) => {
+    if (val === false || val === null) return true;
+    if (!isPlainObject(val)) return false;
+    return (
+      val.omitted === true ||
+      val.skip === true ||
+      val.skipped === true ||
+      val.status === 'omitted' ||
+      val.status === 'skipped'
+    );
+  };
+
+  const planned = new Set();
+  if (Array.isArray(plan.requiredSlots)) {
+    for (const s of plan.requiredSlots) {
+      if (SLOTS.has(s)) planned.add(s);
+    }
+  }
+  if (isPlainObject(plan.slots)) {
+    for (const slot of ['news', 'method']) {
+      if (Object.prototype.hasOwnProperty.call(plan.slots, slot)) {
+        if (isMarkedOmitted(plan.slots[slot])) omittedSet.add(slot);
+        else planned.add(slot);
+      }
+    }
+  }
+  if (planned.size === 0) {
+    for (const slot of ['news', 'method']) {
+      if (Object.prototype.hasOwnProperty.call(plan, slot)) {
+        if (isMarkedOmitted(plan[slot])) omittedSet.add(slot);
+        else if (plan[slot]) planned.add(slot);
+      }
+    }
+  }
+
+  for (const s of omittedSet) planned.delete(s);
+  return ['news', 'method'].filter((s) => planned.has(s));
+}
+
+function extractImageOmitReason(plan) {
+  for (const cand of [
+    plan?.imageOmitReason,
+    plan?.news?.imageOmitReason,
+    plan?.slots?.news?.imageOmitReason,
+  ]) {
+    if (isNonEmptyString(cand)) return cand.trim();
+  }
+  return null;
+}
+
+async function fileSizeIfRegular(filePath) {
+  try {
+    const st = await lstat(filePath);
+    if (st.isSymbolicLink() || !st.isFile()) return null;
+    return st.size;
+  } catch {
+    return null;
+  }
+}
+
+async function cmdPreflight(noteDir, flags) {
+  const issueId = flags['issue-id'];
+  if (typeof issueId !== 'string' || !SAFE_ISSUE_ID_RE.test(issueId)) {
+    throw new LedgerError(
+      'INVALID_ARGS',
+      'preflight requires a safe single-segment --issue-id matching /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.',
+    );
+  }
+
+  const blocking = [];
+  const warnings = [];
+  const verifiedOutputs = [];
+  const draftDir = path.join(noteDir, 'drafts', issueId);
+  const issuesDir = path.join(noteDir, 'issues');
+
+  // 1) Validate note/drafts/<I>/plan.json
+  const planPath = path.join(draftDir, 'plan.json');
+  let plan = null;
+  try {
+    const rawPlan = await readFile(planPath, 'utf8');
+    const parsed = JSON.parse(rawPlan);
+    if (!isPlainObject(parsed)) {
+      blocking.push(`note/drafts/${issueId}/plan.json must be a JSON object.`);
+    } else {
+      plan = parsed;
+    }
+  } catch (err) {
+    if (err?.code === 'ENOENT') {
+      blocking.push(
+        `Missing note/drafts/${issueId}/plan.json; Step 1 must lock delivery plan before drafting.`,
+      );
+    } else {
+      blocking.push(`Malformed note/drafts/${issueId}/plan.json: ${err?.message ?? String(err)}`);
+    }
+  }
+
+  if (!plan) {
+    return {
+      ok: false,
+      issueId,
+      plannedSlots: [],
+      verifiedOutputs,
+      blocking,
+      warnings,
+    };
+  }
+
+  const plannedSlots = extractPlannedSlotsFromPlan(plan);
+  if (plannedSlots.length === 0) {
+    const hasOmitted = Array.isArray(plan.omitted) && plan.omitted.length > 0;
+    if (!hasOmitted && plan.empty !== true) {
+      warnings.push(
+        `plan.json declares zero active slots and no omitted/empty marker; verify intended delivery.`,
+      );
+    }
+  }
+
+  // 2) Require feeds.json when news is planned (prevents webSearch-only drift)
+  if (plannedSlots.includes('news')) {
+    const feedsSize = await fileSizeIfRegular(path.join(draftDir, 'feeds.json'));
+    if (feedsSize === null || feedsSize === 0) {
+      blocking.push(
+        `Missing note/drafts/${issueId}/feeds.json; run fetch-feed.mjs batch scan before drafting news.`,
+      );
+    }
+  }
+
+  // 3) Verify flat compiled HTML for every planned non-omitted slot
+  const htmlContentBySlot = new Map();
+  for (const slot of plannedSlots) {
+    const flatRel = `note/issues/${issueId}-${slot}.html`;
+    const flatPath = path.join(issuesDir, `${issueId}-${slot}.html`);
+    const nestedRel = `note/issues/${issueId}/${slot}.html`;
+    const nestedPath = path.join(issuesDir, issueId, `${slot}.html`);
+
+    const flatSize = await fileSizeIfRegular(flatPath);
+    const nestedSize = await fileSizeIfRegular(nestedPath);
+
+    if (flatSize === null) {
+      if (nestedSize !== null) {
+        blocking.push(
+          `Found nested ${nestedRel} instead of required flat path ${flatRel}; re-compile to ${flatRel}.`,
+        );
+      } else {
+        blocking.push(`Missing compiled HTML for planned slot "${slot}": expected ${flatRel}.`);
+      }
+      continue;
+    }
+    if (nestedSize !== null) {
+      warnings.push(`Stray nested file ${nestedRel} exists alongside flat ${flatRel}; remove it.`);
+    }
+    if (flatSize === 0) {
+      blocking.push(`Compiled HTML ${flatRel} is empty (0 bytes).`);
+      continue;
+    }
+    if (flatSize > MAX_COMPILED_HTML_BYTES) {
+      blocking.push(
+        `Compiled HTML ${flatRel} is ${flatSize} bytes, exceeding 920 KiB (${MAX_COMPILED_HTML_BYTES} bytes) cap.`,
+      );
+      continue;
+    }
+    verifiedOutputs.push({ slot, path: flatRel, bytes: flatSize });
+    if (slot === 'news') {
+      htmlContentBySlot.set('news', await readFile(flatPath, 'utf8'));
+    }
+  }
+
+  // 4) Image attempt verification when news is planned and articles.json found usable images
+  if (plannedSlots.includes('news')) {
+    const articlesPath = path.join(draftDir, 'articles.json');
+    let candidateImageCount = 0;
+    try {
+      const articlesRaw = await readFile(articlesPath, 'utf8');
+      const articlesDoc = JSON.parse(articlesRaw);
+      if (Array.isArray(articlesDoc?.articles)) {
+        for (const art of articlesDoc.articles) {
+          if (Array.isArray(art?.images)) candidateImageCount += art.images.length;
+        }
+      }
+    } catch {
+      // Optional file: only enforce image attempt when articles.json exists with candidate images.
+    }
+
+    if (candidateImageCount > 0) {
+      const manifestSize = await fileSizeIfRegular(path.join(draftDir, 'manifest.json'));
+      const imagesSize = await fileSizeIfRegular(path.join(draftDir, 'images.json'));
+      const hasImageAttemptFile =
+        (manifestSize !== null && manifestSize > 0) || (imagesSize !== null && imagesSize > 0);
+      const newsHtml = htmlContentBySlot.get('news') ?? '';
+      const embedsDataImage = newsHtml.includes('data:image/');
+      const omitReason = extractImageOmitReason(plan);
+
+      if (!hasImageAttemptFile && !embedsDataImage && !omitReason) {
+        blocking.push(
+          `Usable article images (${candidateImageCount}) found in articles.json but fetch-image.mjs --batch was not run (no manifest.json/images.json, no data:image/ in news HTML, and no imageOmitReason in plan.json).`,
+        );
+      } else if (hasImageAttemptFile && newsHtml && !embedsDataImage && !omitReason) {
+        warnings.push(
+          `Image batch file exists but note/issues/${issueId}-news.html embeds zero data:image/ images.`,
+        );
+      }
+    }
+  }
+
+  return {
+    ok: blocking.length === 0,
+    issueId,
+    plannedSlots,
+    verifiedOutputs,
+    blocking,
+    warnings,
+  };
+}
 
 async function sumDirectoryBytesNoSymlinks(dirPath) {
   let total = 0;
@@ -1835,6 +2058,7 @@ Commands & Flags:
   set-preferences        --dir <goalDir> (--json '<json>' | --input <file|->)
   set-sources            --dir <goalDir> (--json '<json>' | --input <file|->)
   check-external-allowed --dir <goalDir> --issue-id <id>
+  preflight              --dir <goalDir> --issue-id <id>   (whole-issue gate: plan, feeds, flat HTMLs, image attempt before publish)
   cleanup-drafts         --dir <goalDir> --issue-id <id>   (removes note/drafts/<id> only after issue state is sent|empty)
   --help | -h | help     Print this usage and exit 0
 
@@ -1865,7 +2089,7 @@ async function main() {
     if (!command) {
       throw new LedgerError(
         'INVALID_ARGS',
-        'Usage: ledger.mjs <init|context|lookup|append|set-preferences|set-sources|check-external-allowed|cleanup-drafts> [options] (run --help for schemas)',
+        'Usage: ledger.mjs <init|context|lookup|append|set-preferences|set-sources|check-external-allowed|preflight|cleanup-drafts> [options] (run --help for schemas)',
       );
     }
     const goalDir = path.resolve(flags.dir ?? process.cwd());
@@ -1893,6 +2117,9 @@ async function main() {
       case 'check-external-allowed':
         result = await cmdCheckExternalAllowed(noteDir, flags);
         break;
+      case 'preflight':
+        result = await cmdPreflight(noteDir, flags);
+        break;
       case 'cleanup-drafts':
         result = await cmdCleanupDrafts(noteDir, flags);
         break;
@@ -1900,6 +2127,9 @@ async function main() {
         throw new LedgerError('INVALID_ARGS', `Unknown command "${command}".`);
     }
     process.stdout.write(`${JSON.stringify(result)}\n`);
+    if (result && result.ok === false) {
+      process.exitCode = 1;
+    }
   } catch (err) {
     if (err instanceof LedgerError) {
       process.stdout.write(

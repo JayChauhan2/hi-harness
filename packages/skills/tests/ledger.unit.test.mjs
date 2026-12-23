@@ -1088,3 +1088,104 @@ test('ledger supports per-slot progressId on article and progressIds object/arra
   assert.equal(older.progressId, 'prog_legacy_0');
   assert.deepEqual(older.progressIds, ['prog_a', 'prog_b']);
 });
+
+test('ledger preflight enforces plan.json, feeds.json, flat HTMLs for all planned slots, and image attempts before publishing', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'hz-ledger-preflight-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  assert.equal(runLedger(['init', '--dir', dir]).status, 0);
+
+  const issueId = '2026-12-23';
+  const draftDir = join(dir, 'note', 'drafts', issueId);
+  const issuesDir = join(dir, 'note', 'issues');
+  await mkdir(draftDir, { recursive: true });
+  await mkdir(issuesDir, { recursive: true });
+
+  // 1) Missing plan.json -> blocks
+  const noPlan = runLedger(['preflight', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(noPlan.status, 1);
+  assert.equal(noPlan.json.ok, false);
+  assert.ok(noPlan.json.blocking.some((b) => b.includes('plan.json')));
+
+  // 2) Plan requires news + method; missing feeds.json, missing news/method HTML -> blocks
+  await writeFile(
+    join(draftDir, 'plan.json'),
+    JSON.stringify({ issueId, requiredSlots: ['news', 'method'] }),
+    'utf8',
+  );
+  const missingAll = runLedger(['preflight', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(missingAll.status, 1);
+  assert.deepEqual(missingAll.json.plannedSlots, ['news', 'method']);
+  assert.ok(missingAll.json.blocking.some((b) => b.includes('feeds.json')));
+  assert.ok(missingAll.json.blocking.some((b) => b.includes('2026-12-23-news.html')));
+  assert.ok(missingAll.json.blocking.some((b) => b.includes('2026-12-23-method.html')));
+
+  // 3) Nested path mistake (note/issues/<I>/news.html instead of flat) -> actionable blocking error
+  await writeFile(join(draftDir, 'feeds.json'), '{"ok":true,"items":[]}\n', 'utf8');
+  await mkdir(join(issuesDir, issueId), { recursive: true });
+  await writeFile(join(issuesDir, issueId, 'news.html'), '<!doctype html><html></html>', 'utf8');
+  const nestedRes = runLedger(['preflight', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(nestedRes.status, 1);
+  assert.ok(nestedRes.json.blocking.some((b) => b.includes('nested')));
+  await rm(join(issuesDir, issueId), { recursive: true, force: true });
+
+  // 4) Both flat HTMLs exist, but articles.json has usable images while no manifest/images/data:image/imageOmitReason -> blocks
+  await writeFile(
+    join(issuesDir, `${issueId}-news.html`),
+    '<!doctype html><html>News</html>',
+    'utf8',
+  );
+  await writeFile(
+    join(issuesDir, `${issueId}-method.html`),
+    '<!doctype html><html>Method</html>',
+    'utf8',
+  );
+  await writeFile(
+    join(draftDir, 'articles.json'),
+    JSON.stringify({
+      ok: true,
+      articles: [{ url: 'https://example.org/a', images: [{ url: 'https://example.org/1.jpg' }] }],
+    }),
+    'utf8',
+  );
+  const noImgAttempt = runLedger(['preflight', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(noImgAttempt.status, 1);
+  assert.ok(noImgAttempt.json.blocking.some((b) => b.includes('fetch-image.mjs --batch')));
+
+  // 5) Once images.json exists and news embeds data:image/ -> passes cleanly!
+  await writeFile(join(draftDir, 'images.json'), '{"ok":true,"succeeded":1}\n', 'utf8');
+  await writeFile(
+    join(issuesDir, `${issueId}-news.html`),
+    '<!doctype html><html><img src="data:image/jpeg;base64,AAAA" /></html>',
+    'utf8',
+  );
+  const okRes = runLedger(['preflight', '--dir', dir, '--issue-id', issueId]);
+  assert.equal(okRes.status, 0, JSON.stringify(okRes.json));
+  assert.equal(okRes.json.ok, true);
+  assert.deepEqual(okRes.json.plannedSlots, ['news', 'method']);
+  assert.equal(okRes.json.verifiedOutputs.length, 2);
+  assert.deepEqual(okRes.json.blocking, []);
+
+  // 6) Flexible plan.json schema (slots object with omitted method) works too
+  const issueId2 = '2026-12-24';
+  const draftDir2 = join(dir, 'note', 'drafts', issueId2);
+  await mkdir(draftDir2, { recursive: true });
+  await writeFile(
+    join(draftDir2, 'plan.json'),
+    JSON.stringify({
+      slots: {
+        news: { count: 4 },
+        method: { omitted: true, reason: 'cold_start_insufficient_user_context' },
+      },
+    }),
+    'utf8',
+  );
+  await writeFile(join(draftDir2, 'feeds.json'), '{"ok":true}\n', 'utf8');
+  await writeFile(
+    join(issuesDir, `${issueId2}-news.html`),
+    '<!doctype html><html>News</html>',
+    'utf8',
+  );
+  const flexRes = runLedger(['preflight', '--dir', dir, '--issue-id', issueId2]);
+  assert.equal(flexRes.status, 0, JSON.stringify(flexRes.json));
+  assert.deepEqual(flexRes.json.plannedSlots, ['news']);
+});

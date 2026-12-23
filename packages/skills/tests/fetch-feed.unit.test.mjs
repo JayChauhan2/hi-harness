@@ -39,6 +39,7 @@ test('all 5 hh-horizon scripts support --help / -h cleanly with exit code 0 and 
         'set-preferences',
         'set-sources',
         'check-external-allowed',
+        'preflight',
         'cleanup-drafts',
         '"type":"coverage"',
         '"type":"article"',

@@ -7,14 +7,14 @@
 - **当前暂不调用 `invoke_subagent` 或任何子代理**：为规避执行器等待子代理返回时的 180s `runtime_timeout` 空闲超时 Bug，**QA 阶段暂不派发 `invoke_subagent` / 子代理**；直接在当前会话切换严格审稿人视角单轮快审，并在现有审稿说明或执行轨迹中留下**可核验的短摘录、日期和链接**（**不扩展 `qa-<slot>.json` 字段**），且**绝不把同会话自评当成人类喜欢的证据**。
 - **轻量只读输入（严禁读超大文件）**：
   1. 待发布的按栏目动态卡片草稿：`note/drafts/<issueId>/card.json`（结构为 `{ news?: { summary, content, cover? }, method?: { summary, content, cover? }, mainNotify: string }`，`news` 与 `method` 分别独立成卡、只附本栏目 HTML 与封面）
-  2. 阶段 1 候选扫描、漏选检查与单句目的声明：`note/drafts/<issueId>/plan.json` 及关键一手原文核验摘录（含日期与 URL）
+  2. 阶段 1–3 规划、扫源、正文提取与抓图回执：`note/drafts/<issueId>/plan.json`、`feeds.json`、`articles.json`、`images.json` 及关键一手原文核验摘录（含日期与 URL）
   3. 语义源草稿与元数据：`note/drafts/<issueId>/news.src.html`、`note/drafts/<issueId>/method.src.html` 及对应 `.meta.json`
-  4. 编译统计回执：`render-html.mjs` 输出的 JSON 统计（`bytes`、`imageCount`、零外链与 CSP 校验通过状态）
+  4. 严格编译审计回执：`render-html.mjs --strict` 输出的 JSON 统计与 `qaAudit`（`passed`、`blocking`、`warnings`、`metrics`：字节数、`imageCount`、零外链与 CSP 校验）
   5. 用户活的 Spec：`note/preferences.md`、`note/sources.md` 及近期 7 期标题/核心论点摘要（来自 `ledger.mjs context`）
 - **轻量三步审稿顺序（严格按序，防止先入为主）**：
   1. **第一步 · 先遮住附件逐张盲测卡片**：先只读 `card.json` 中各待发栏目的独立 `summary`/`content` 与汇总的 `mainNotify`，逐张检验卡片能否脱离附件读懂、是否只聚焦单一栏目、有无术语堆砌或幕后词/百科点名露馅；
-  2. **第二步 · 核查规划、语义源稿与封面图**：对照 `plan.json`、`news.src.html`、`method.src.html`、`.meta.json` 与封面图，逐项核查 **N1–N3、M1、C1–C2**（重点把关反震惊体、反软广、多信源交叉印证、零幕后词露馅、事实与可信边界、ZPD 与图文一致）；
-  3. **第三步 · 采信编译 JSON 统计，严禁读取大体积 Base64 `.html`**：直接以 `render-html.mjs` 编译返回的 JSON 统计（`bytes`、`imageCount`、零外链/零 `<script>`）作技术验收，**严禁在 QA 中 `read_file` 读取 400KB+ 已编译内嵌 Base64 图片的 `.html` 成品，也不要重读超大原始网页抓取文件**；随后直接写入 `qa-news.json` / `qa-method.json`（或同轮原地定向返修，每槽位最多 1 次）。
+  2. **第二步 · 核查规划、语义源稿、配图回执与封面图**：对照 `plan.json`、`news.src.html`、`method.src.html`、`.meta.json`、`images.json` 与封面图，逐项核查 **N1–N3、M1、C1–C2**（重点把关反震惊体、反软广、多信源交叉印证、零幕后词露馅、事实与可信边界、ZPD 与图文一致）；
+  3. **第三步 · 采信 `render-html.mjs --strict` 的 `qaAudit` 与 `ledger.mjs preflight`，严禁读取大体积 Base64 `.html`**：直接以 `render-html.mjs --strict` 返回的 `qaAudit` 与 `ledger.mjs preflight --dir . --issue-id <issueId>` 整期预检作验收依据，**严禁在 QA 中 `read_file` 读取 400KB+ 已编译内嵌 Base64 图片的 `.html` 成品，也不要重读超大原始网页抓取文件**；随后直接写入 `qa-news.json` / `qa-method.json`（或同轮原地定向返修，每槽位最多 1 次）。
 - **权限与安全边界**：
   - 质检阶段不得修改 Spec，不得在过检前调用 `goals_publish_progress` 或 `goals_notify`；若当期已写入 `internalStart` 锁，质检期间同样**严禁任何出站公开检索或外链抓图**。
 
@@ -72,6 +72,6 @@
 
 - **判定与处置规则**：
   - **任一适用硬门禁（N1 / N2 / N3 / M1 / C1 / C2）为 `0`，或任一技术/视觉/封面/Spec 项不合规，即判 `REJECT`**，并在 `blockingIssues` 中写明失败编号、定位、原因与期望修正（未通过项同步映射至 `checkedDimensions` 对应维度）。
-  - **`PASS`**：允许 Goal Session 将成品复制到扁平路径 `note/issues/<issueId>-news.html` / `note/issues/<issueId>-method.html`（禁止嵌套子目录 `<issueId>/<slot>.html`）并进入阶段 4 交付。
+  - **`PASS`**：要求 `render-html.mjs --strict` 产出的扁平路径 `note/issues/<issueId>-news.html` / `note/issues/<issueId>-method.html`（禁止嵌套子目录 `<issueId>/<slot>.html`）通过 `ledger.mjs preflight --dir . --issue-id <issueId>` 整期预检后进入发布步骤。
   - **定向返修与 1 次上限**：只改失败部分并复验受影响的引用、卡片、封面和版式（不重置原文深读预算）；沿用现有**单篇最多 1 次自修上限**。
   - **单篇失败不阻塞全局**：某篇返修复检后仍失败，则在 `editions.jsonl` 记 `omitted(reason: "qa_failed")`，**只发另一合格篇并剔除卡片中对失败篇的承诺**；两篇均失败则安静记账不发动态也不通知主聊。

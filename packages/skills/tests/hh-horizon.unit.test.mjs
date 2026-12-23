@@ -43,7 +43,9 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.equal(doc.skillRoot, skillDir.replace(/\/$/, ''));
   assert.doesNotMatch(doc.content, /--dr-|\.dr-/);
   assert.match(doc.content, /视野与洞见报告（`hh-horizon`）/);
-  assert.match(doc.content, /hh-horizon:<issueId>/);
+  assert.match(doc.content, /hh-horizon:<I>:news/);
+  assert.match(doc.content, /hh-horizon:<I>:method/);
+  assert.match(doc.content, /hh-horizon:<I>/);
   assert.match(doc.content, /<YYYY-MM-DD>-<slug>/);
   assert.match(doc.content, /goals_publish_progress/);
   assert.match(doc.content, /goals_list_progress/);
@@ -53,37 +55,39 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /严禁 `read_file` 读取 `scripts\/\*\.mjs` 源码/);
   assert.match(doc.content, /--help/);
   assert.match(doc.content, /fetch-feed\.mjs/);
+  assert.match(doc.content, /fetch-article\.mjs/);
+  assert.match(doc.content, /fetch-image\.mjs" --batch/);
+  assert.match(doc.content, /render-html\.mjs".*--strict/);
+  assert.match(doc.content, /ledger\.mjs" preflight/);
   assert.match(doc.content, /cleanup-drafts/);
   assert.match(doc.content, /playbooks\/deep-insight\.md/);
   assert.match(doc.content, /playbooks\/qa-review\.md/);
   assert.match(doc.content, /playbooks\/editorial-layout\.md/);
   assert.match(doc.content, /playbooks\/first-run\.md/);
-  assert.match(doc.content, /hh-goal\/playbooks\/delegate\.md/);
   assert.match(doc.content, /internalStart/);
 
-  // Keep SKILL.md concise via progressive disclosure (<= 100 lines hard ceiling)
+  // Keep SKILL.md concise and cross-model executable (90..140 lines hard ceiling)
   const skillLineCount = doc.content.trimEnd().split('\n').length;
   assert.ok(
-    skillLineCount <= 100,
-    `SKILL.md must stay <= 100 lines via progressive disclosure, got ${skillLineCount} lines`,
+    skillLineCount >= 90 && skillLineCount <= 140,
+    `SKILL.md must stay between 90 and 140 lines as the 6-step executable Runbook, got ${skillLineCount} lines`,
   );
 
-  // Content-quality contracts in SKILL.md (purpose-first, verification caution, ADHD rhythm, anti-AI-fluff, zero floating concepts, no obscure metaphors, no scaffolding leaks & anti-fatigue rotation, historical dedupe for news+method, ZPD, steelmanning, visuals/hero/cover, news digest, Feed card)
-  assert.match(doc.content, /目的先行与认知破界北极星/);
-  assert.match(doc.content, /打破一个认知边界或盲区/);
-  assert.match(doc.content, /信息复核与克制谨慎/);
-  assert.match(doc.content, /禁悬空概念/);
-  assert.match(doc.content, /反晦涩比喻/);
-  assert.match(doc.content, /ADHD/);
-  assert.match(doc.content, /反 AI 套话/);
-  assert.match(doc.content, /在当今时代/);
-  assert.match(doc.content, /单段控制在 2–4 句/);
-  assert.match(doc.content, /神一致，形有变化/);
-  assert.match(doc.content, /全部三处面向用户界面/);
-  assert.match(doc.content, /严禁把内部思考脚手架词、教条填空标签或工程流程词印给用户/);
+  // Cross-model 6-Step Runbook & completion contract checks in SKILL.md
+  assert.match(doc.content, /Step 1/);
+  assert.match(doc.content, /Step 2/);
+  assert.match(doc.content, /Step 3/);
+  assert.match(doc.content, /Step 4/);
+  assert.match(doc.content, /Step 5/);
+  assert.match(doc.content, /Step 6/);
+  assert.match(doc.content, /发出第 1 条动态不等于完工/);
+  assert.match(doc.content, /requiredSlots.*news.*method/);
+  assert.match(doc.content, /`news` 缺料绝不连带取消 `method`/);
+  assert.match(doc.content, /`N >= 5` → 必须选满 `min\(N, 8\)` 条/);
+  assert.match(doc.content, /严禁核完 2 条就偷懒停手/);
+  assert.match(doc.content, /三端零露馅铁律/);
   assert.match(doc.content, /与当日新闻解耦/);
   assert.match(doc.content, /长期 Spec \/ Spec Diff \/ slot \/ method \/ T0-T2 \/ 账本台账/);
-  assert.match(doc.content, /绝不向用户炫耀或复述/);
   assert.match(doc.content, /你的长期偏好/);
   assert.match(doc.content, /常看来源/);
   assert.match(doc.content, /发生了什么：/);
@@ -91,72 +95,51 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(doc.content, /核验边界：/);
   assert.match(doc.content, /难懂概念讲透：/);
   assert.match(doc.content, /生活类比：/);
-  assert.match(doc.content, /没有明显判断改变时绝不硬拔高、不瞎凑说教/);
-  assert.match(doc.content, /recentIssues/);
-  assert.match(doc.content, /ledger\.mjs lookup --dir \. --event-key <key> --url <url> --topic/);
+  assert.match(
+    doc.content,
+    /ledger\.mjs" lookup --dir \. --event-key "<key>" --url "<url>" --topic/,
+  );
   assert.match(doc.content, /priorId/);
   assert.match(doc.content, /delta/);
   assert.match(doc.content, /最近发展区（ZPD）/);
-  assert.match(doc.content, /双向钢人论证/);
+  assert.match(doc.content, /双向钢人/);
   assert.match(doc.content, /cold_start_insufficient_user_context/);
   assert.match(doc.content, /fetch-image\.mjs/);
-  assert.match(doc.content, /hh-horizon:<issueId>:news/);
-  assert.match(doc.content, /hh-horizon:<issueId>:method/);
-  assert.match(doc.content, /按栏目拆分/);
   assert.match(doc.content, /progressIds/);
   assert.match(doc.content, /单点打穿/);
-  assert.match(doc.content, /视觉前置/);
   assert.match(doc.content, /斯坦福哲学百科/);
   assert.match(doc.content, /……都在……，却很少……/);
   assert.match(doc.content, /把……拆开看/);
   assert.match(doc.content, /别问……，只看……/);
   assert.match(doc.content, /<mark>/);
   assert.match(doc.content, /hz-wavy/);
-  assert.match(doc.content, /note\/issues\/<issueId>-<slot>-cover\.<ext>/);
+  assert.match(doc.content, /note\/issues\/<I>-<slot>-cover\.<ext>/);
   assert.match(doc.content, /\.hz-hero/);
-  assert.match(doc.content, /排除软广与厂商自吹/);
-  assert.match(doc.content, /全源同尺、交叉印证、反震惊体、不盲从官博/);
-  assert.match(doc.content, /多信源交叉印证/);
-  assert.match(doc.content, /≥2 类独立信源交叉印证/);
-  assert.match(doc.content, /搬运\/翻译同一厂商 PR 只算单源/);
-  assert.match(doc.content, /绝不「发一篇就看一个」/);
+  assert.match(doc.content, /严拒软广与厂商自吹/);
+  assert.match(doc.content, /seenInFeeds/);
+  assert.match(doc.content, /绝不盲从官博/);
   assert.match(doc.content, /Daily Papers/);
-  assert.match(doc.content, /当天无达标论文则一篇不选/);
-  assert.match(doc.content, /震惊.*打破.*开创.*炸裂.*屠榜/);
+  assert.match(doc.content, /震惊.*炸裂.*屠榜/);
   assert.match(doc.content, /开创历史/);
   assert.match(doc.content, /彻底颠覆/);
-  assert.match(doc.content, /OpenAI \/ Anthropic \/ DeepSeek \/ Google DeepMind \/ Gemini/);
-  assert.match(doc.content, /收录 2–8 条/);
-  assert.match(doc.content, /上限 8 条/);
   assert.match(doc.content, /更新日志（changelog）/);
   assert.match(doc.content, /严禁用 `webSearch` 替代扫源/);
   assert.match(doc.content, /aihot\.news\/feed\.xml/);
-  assert.match(doc.content, /note\/issues\/<issueId>-news\.html/);
-  assert.match(
-    doc.content,
-    /≤5 条大行业热点 \+ ≤2 条用户直接相关的细分领域 \+ ≤1 条随机跨领域视野/,
-  );
+  assert.match(doc.content, /note\/issues\/<I>-news\.html/);
+  assert.match(doc.content, /`≤5` 大行业热点 \+ `≤2` 直接细分领域 \+ `≤1` 随机跨领域视野/);
   assert.match(doc.content, /5\+2\+1 \/ 粗范围 \/ 细分槽位 \/ 随机配额/);
-  assert.match(doc.content, /按「影响力 \+ 对用户的价值」从高到低排序/);
-  assert.match(doc.content, /≤ 10–12 次/);
-  assert.match(doc.content, /最多配 3 张/);
-  assert.match(doc.content, /多维跑分\/价格对比/);
+  assert.match(doc.content, /影响力 × 对用户的价值/);
+  assert.match(doc.content, /12–16 次/);
+  assert.match(doc.content, /最多 3 张/);
   assert.match(doc.content, /<table>/);
   assert.match(doc.content, /920 KiB/);
-  assert.match(doc.content, /--max-bytes 50000 --max-width 840/);
-  assert.match(doc.content, /--max-bytes 35000 --max-width 760/);
-  assert.match(doc.content, /至少 2 条不同事件/);
   assert.match(doc.content, /在什么条件下不再成立/);
   assert.doesNotMatch(doc.content, /`类比失效边界`/);
-  assert.match(doc.content, /深度洞见/);
-  assert.match(doc.content, /Deep Insight/);
-  assert.match(doc.content, /暂不调用 `invoke_subagent` 或子代理执行 QA/);
+  assert.match(doc.content, /当前暂不调用 `invoke_subagent`/);
   assert.match(doc.content, /180s 空闲超时/);
-  assert.match(doc.content, /严禁读取编译后的 Base64 `\*\.html`/);
+  assert.match(doc.content, /严禁 `read_file` 读取编译后的 Base64 `\*\.html`/);
   assert.match(doc.content, /card\.json/);
   assert.match(doc.content, /建议 30 字内/);
-  assert.match(doc.content, /首屏禁区/);
-  assert.match(doc.content, /默认扫 \*\*4 个列表\*\*/);
 
   // Dedicated deep-insight playbook checks (concise <= 90 lines, ZPD, decoupling, historical lookup, steelmanning, implicit assumptions, core variables, SEP, ADHD rhythm, anti-obscure metaphors, anti-AI-fluff, zero scaffolding leaks, natural worked example)
   const deepInsightMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/deep-insight.md', {
@@ -356,7 +339,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /168 小时/);
   assert.match(sourcesMd, /先做漏选检查/);
   assert.match(sourcesMd, /禁止用“跨界”当作排除热门主业的理由/);
-  assert.match(sourcesMd, /最多 10–12 次深读原文/);
+  assert.match(sourcesMd, /最多 12–16 次深读原文/);
+  assert.match(sourcesMd, /fetch-article\.mjs/);
   assert.match(sourcesMd, /隐形案头工具书/);
   assert.match(sourcesMd, /严禁在读者可见的正文、标题、动态卡片或摘要中点名「斯坦福哲学百科」/);
   assert.match(sourcesMd, /## Authorized Internal \/ Circle Sources \(Optional Extension\)/);

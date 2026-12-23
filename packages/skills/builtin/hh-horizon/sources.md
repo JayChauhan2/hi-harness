@@ -26,9 +26,13 @@
 
 ### 获取方式优先级（RSS/Atom 优先，浏览器辅助兜底，禁写临时爬虫）
 
-1. **第一优先（最稳、免爬虫、省上下文）**：对所有官方/高稳 **RSS / Atom XML** 与公开只读 JSON 接口（如 V2EX），优先调用 `fetch-feed.mjs`（自动校验 T2 锁与防 SSRF，保存原始 XML/JSON 到本地草稿目录供按需深看，同时仅输出约 2 KB 精简元数据 JSON）：
+1. **第一优先（最稳、免爬虫、并发省上下文）**：对所有官方/高稳 **RSS / Atom XML** 与公开只读 JSON 接口（如 HF Daily Papers、V2EX），优先用 `fetch-feed.mjs` **批量并发扫描**（自动校验 T2 锁、VPN-Fake-IP 兼容防 SSRF、规范 URL 去重并输出 `seenInFeeds` 交叉印证；单条调试仍支持 `--save-raw`）：
    ```sh
-   node "<skill-root>/scripts/fetch-feed.mjs" --url "<rss-url>" --dir . --issue-id "<issueId>" --save-raw "note/drafts/<issueId>/feeds/<slug>.xml"
+   node "<skill-root>/scripts/fetch-feed.mjs" --dir . --issue-id "<issueId>" --url "<u1>" --url "<u2>" --url "<u3>" --url "<u4>" --url "<u5>" --limit 10 --since-hours 72 --out "note/drafts/<issueId>/feeds.json"
+   ```
+   随后对选中的一手候选 URL 用 `fetch-article.mjs` 并发提取干净正文与真实配图候选（自动跟随 `aihot.news/items/*` 外部一手原文）：
+   ```sh
+   node "<skill-root>/scripts/fetch-article.mjs" --dir . --issue-id "<issueId>" --url "<a1>" --url "<a2>" --save-dir "note/drafts/<issueId>/articles" --out "note/drafts/<issueId>/articles.json"
    ```
 2. **第二顺位（浏览器辅助直读，禁止手写脆弱爬虫）**：遇到 JS 动态渲染页面、热榜聚合页（如 `rebang.today`、`latepost.com`）或 `fetch-feed.mjs` 返回 `ERR_NOT_A_FEED` / `403` 时，若当前运行环境可用**浏览器操作工具（如 `ego-browser` / `ego-lite`、`browser-use` 或内置浏览器工具）**，优先直接用浏览器打开读取页面内容与配图线索；**严禁为了绕过页面渲染而临时手写复杂 HTML 爬虫脚本**。
 3. **优雅降级**：若无浏览器工具或页面仍不可读，直接记录 `coverage(result: "unreadable")` 并立即切换同组备选官方 RSS 入口，绝不死磕阻塞。
@@ -145,7 +149,7 @@
 ## 5. 预算拆分（发现 vs 原文核实）
 
 - **发现预算（列表 / RSS 扫描）**：默认扫 **4 个列表**，最多 **6 个**（含失败与替补入口），每个 Feed / 列表页只看前 **10 条**元数据；**读取 RSS / Atom 订阅列表计入发现列表扫描，不占原文核验额度**，但**一旦点开链接的一手原文 URL 核实事实即计入深读额度**。
-- **核实预算（原文深读）**：单期两篇合计限制**最多 10–12 次深读原文**（建议分配：`news` 最多留 8–9 次以完整核验 2–8 条一手原文、`method` 留 2 次、预留 1 次用于补证或替换）。
+- **核实预算（原文深读）**：单期两篇合计限制**最多 12–16 次深读原文**（经 `fetch-article.mjs` 1–2 批并发核验，建议分配：`news` 最多留 10–12 次以完整核验 2–8 条一手原文、`method` 留 2–3 次、预留 1 次用于补证或替换）。
   - 请求失败照常计次；
   - 复用本期已读原文不再重复请求；
   - 返修稿件**不重置**预算额度；
