@@ -121,7 +121,7 @@ human Task 的 description 保留已核实的操作网页、文件路径或参�
 建项后的通知与边界：
 
 - **Goal 后台建项**：宿主会自动向主聊发一条简短提醒（工具回执返回 `syncedToMain: true`）；不要再仅为复述建项调用 `goals_notify`，除非另有背景说明或需用户拍板。
-- **Main 后台建项**：宿主不另发提醒；本轮用 `request_output`（`content.type=text`、`content.purpose=human_task_created`）简短告知用户。
+- **Main 后台建项**：宿主不另发提醒；本轮用 `request_output`（`content.type=text`、`content.purpose=human_task_created`，并带该任务的 `itemRef: { type: "task", id: "<taskId>" }`）简短告知用户一次。
 - **用户主动发起的轮次**（Main 或 Goal 会话）：在当前会话的正常回复中一并告知，不重复转发。
 - **仍须向用户确认的情况**：责任归属不清、超范围动作、对外承诺，以及将已有 `agent Task` 改为 `human`、将 `human Task` 标为 `closed` 或删除（`tasks_delete`）。责任不清示例：“周会提到周三前需确认接口方案，但还未明确责任人。这件事是你要处理的吗？”须有真实材料支持，不编造责任或期限；后台继续独立工作，沉默不算同意，同内容不重复追问。
 

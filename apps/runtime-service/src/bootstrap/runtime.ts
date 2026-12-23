@@ -52,7 +52,7 @@ import { createSidechatDispatchToolService } from './conversations/sidechat-disp
 import { modelSettingsRoutes } from './conversations/inference-model-catalog.js';
 import { bindGoalTools } from './goals/goal-tool-binding.js';
 import { withGoalContext } from './goals/goal-context.js';
-import { formatHumanTaskCreatedNotice } from './goals/human-task-notice.js';
+import { createHumanTaskNoticeSync } from './goals/human-task-notice.js';
 import { withGoalWorkspace } from './goals/goal-workspace.js';
 import { compileConversationContext, readCommunicationLanguage } from '@hi-harness/context';
 import { resolveConfigPath, resolveCommand } from '../config-paths.js';
@@ -596,6 +596,18 @@ export async function assembleRuntime(
     }
     return integration?.onGoalCreated?.(request, goalId);
   };
+  const humanTaskNotices = createHumanTaskNoticeSync({
+    storage,
+    conversations: () => bundle.conversations,
+    locale: () =>
+      integration?.deviceEnvironmentFile
+        ? readAppDisplayLanguage(integration.deviceEnvironmentFile)
+        : 'en',
+    onError: (error) =>
+      log.warn('human_task_notice.reconcile_failed', {
+        errorType: error instanceof Error ? error.name : 'Unknown',
+      }),
+  });
   const boundTools = bindGoalTools(
     withGoalWorkspace(
       createGoalToolService(
@@ -605,23 +617,7 @@ export async function assembleRuntime(
           onGoalCreated,
           ...(integration?.onGoalChanged ? { onGoalChanged: integration.onGoalChanged } : {}),
           ...(integration?.onTaskChanged ? { onTaskChanged: integration.onTaskChanged } : {}),
-          async onHumanTaskCreated(request, { task, owner }) {
-            const main = await bundle.conversations.main(request);
-            const goal =
-              'goalId' in owner ? await storage.goals.get(request.scope, owner.goalId) : null;
-            const goalTitle =
-              goal && goal.ownerPrincipalId === request.principalId ? goal.title : undefined;
-            const locale = integration?.deviceEnvironmentFile
-              ? await readAppDisplayLanguage(integration.deviceEnvironmentFile)
-              : 'en';
-            const key = `task-created:${task.taskId}`;
-            await bundle.conversations.appendExternalMessage(request, {
-              conversationId: main.conversationId,
-              messageKey: key,
-              sourceRef: key,
-              text: formatHumanTaskCreatedNotice({ task, goalTitle, locale }),
-            });
-          },
+          humanTaskNotice: humanTaskNotices,
           ...(integration?.memoryEvidence
             ? { issuedEvidence: integration.memoryEvidence.has }
             : {}),
@@ -1320,6 +1316,7 @@ export async function assembleRuntime(
         await migrateProfile?.(context, bundle.conversations, runtimes.list(context));
         await upgradeConversationModels(context);
         await bundle.conversations.resume(context);
+        await humanTaskNotices.resume(context);
         await outputs.resume(context);
         await voiceCalls.resume(context);
         const recoveringSubagents = subagentResults.resume(context);
@@ -1335,6 +1332,7 @@ export async function assembleRuntime(
     tryPauseForRestart: () =>
       bundle.tryPauseForRestart(
         () =>
+          humanTaskNotices.isIdle() &&
           outputs.isIdle() &&
           voiceCalls.isIdle() &&
           subagentResults.isIdle() &&
@@ -1344,6 +1342,7 @@ export async function assembleRuntime(
     followups,
     updates,
     async close() {
+      await humanTaskNotices.drain();
       await voiceCalls.close();
       await outputs.close();
       await conversationIntegration?.close();

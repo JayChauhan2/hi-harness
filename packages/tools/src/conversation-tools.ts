@@ -22,7 +22,7 @@ export const outputInput = z.strictObject({
         .literal('human_task_created')
         .optional()
         .describe(
-          'Set to human_task_created in a Main background turn when briefly notifying the user about a human Task created directly in this turn.',
+          'Set to human_task_created in a Main background turn when briefly notifying the user about a human Task created directly in this turn; also pass itemRef={type:"task", id:<taskId>} for that saved task (at most one notice per created task).',
         ),
     }),
     z.strictObject({ type: z.literal('questionnaire'), data: askUserInputSchema }),

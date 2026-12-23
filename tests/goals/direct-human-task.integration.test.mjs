@@ -4,6 +4,11 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openSqliteStorage } from '../../plugins/storage/sqlite/dist/index.js';
+import {
+  HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+  HUMAN_TASK_NOTICES_COLLECTION,
+  HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+} from '../../packages/storage/dist/index.js';
 import { createConversationService } from '../../packages/conversations/dist/index.js';
 import { compileConversationContext } from '../../packages/context/dist/index.js';
 import {
@@ -15,7 +20,7 @@ import { createPromptService } from '../../packages/prompts/dist/index.js';
 import { createSchedulerService } from '../../packages/scheduler/dist/index.js';
 import { createUnifiedOutput } from '../../apps/runtime-service/dist/bootstrap/conversations/unified-output.js';
 import { createGoalDefaultSchedules } from '../../apps/runtime-service/dist/bootstrap/goals/goal-default-schedules.js';
-import { formatHumanTaskCreatedNotice } from '../../apps/runtime-service/dist/bootstrap/goals/human-task-notice.js';
+import { createHumanTaskNoticeSync } from '../../apps/runtime-service/dist/bootstrap/goals/human-task-notice.js';
 
 const context = {
   scope: { tenantId: 'direct-human-task', accountId: 'alice', agentId: 'pa' },
@@ -32,74 +37,98 @@ async function settledOutput(service, requestId) {
   return service.get(context, requestId);
 }
 
-async function setup(t, locale = 'zh-CN') {
-  const root = await mkdtemp(join(tmpdir(), 'hh-direct-human-task-'));
+async function openInstance(root, options = {}) {
+  let locale = options.locale ?? 'zh-CN';
+  let appendMode = options.appendMode ?? 'normal';
+  let appendCalls = 0;
   const storage = await openSqliteStorage({ dataRoot: root });
-  const conversations = createConversationService({
+  const rawConversations = createConversationService({
     storage,
     runtimeProfileId: 'test',
     authorizeDispatch: async () => {},
   });
+  const conversations = {
+    ...rawConversations,
+    async appendExternalMessage(ctx, input) {
+      appendCalls++;
+      if (appendMode === 'fail-before-append') {
+        throw new Error('simulated_crash_before_append');
+      }
+      const message = await rawConversations.appendExternalMessage(ctx, input);
+      if (appendMode === 'fail-after-append') {
+        throw new Error('simulated_crash_after_append');
+      }
+      return message;
+    },
+  };
+  const humanTaskNotices = createHumanTaskNoticeSync({
+    storage,
+    conversations,
+    locale: () => locale,
+    timezone: 'Asia/Shanghai',
+  });
+  const tools = createGoalToolService(storage, {
+    async taskOwner(ctx, origin) {
+      const conv = await rawConversations.get(ctx, origin.conversationId);
+      return conv.purpose === 'goal'
+        ? { goalId: conv.goalId }
+        : { conversationId: conv.conversationId };
+    },
+    humanTaskNotice: humanTaskNotices,
+  });
+  return {
+    storage,
+    conversations: rawConversations,
+    wrappedConversations: conversations,
+    humanTaskNotices,
+    tools,
+    getAppendCalls: () => appendCalls,
+    setLocale(value) {
+      locale = value;
+    },
+    setAppendMode(mode) {
+      appendMode = mode;
+    },
+    async close() {
+      await humanTaskNotices.drain();
+      await rawConversations.close();
+      await storage.close();
+    },
+  };
+}
+
+async function setup(t, locale = 'zh-CN') {
+  const root = await mkdtemp(join(tmpdir(), 'hh-direct-human-task-'));
+  const instance = await openInstance(root, { locale });
+  let closed = false;
+  const closeCurrent = async () => {
+    if (closed) return;
+    closed = true;
+    await instance.close();
+  };
   t.after(async () => {
-    await conversations.close();
-    await storage.close();
+    await closeCurrent();
     await rm(root, { recursive: true, force: true });
   });
-  const main = await conversations.main(context);
-  const goal = await storage.goals.create(context.scope, {
+  const main = await instance.conversations.main(context);
+  const goal = await instance.storage.goals.create(context.scope, {
     ownerPrincipalId: context.principalId,
     homeConversationId: main.conversationId,
     title: '版本发布跟进',
     description: '跟踪发布前的待办与阻塞项',
     kind: 'ongoing',
   });
-  const goalConversation = await conversations.goal(context, {
+  const goalConversation = await instance.conversations.goal(context, {
     goalId: goal.goalId,
     title: goal.title,
   });
-  let syncCalls = 0;
-  let failSync = false;
-  const tools = createGoalToolService(storage, {
-    async taskOwner(ctx, origin) {
-      const conv = await conversations.get(ctx, origin.conversationId);
-      return conv.purpose === 'goal'
-        ? { goalId: conv.goalId }
-        : { conversationId: conv.conversationId };
-    },
-    async onHumanTaskCreated(ctx, { task, owner }) {
-      syncCalls++;
-      if (failSync) throw new Error('sync_failed');
-      const targetMain = await conversations.main(ctx);
-      const currentGoal =
-        'goalId' in owner ? await storage.goals.get(ctx.scope, owner.goalId) : null;
-      const key = `task-created:${task.taskId}`;
-      await conversations.appendExternalMessage(ctx, {
-        conversationId: targetMain.conversationId,
-        messageKey: key,
-        sourceRef: key,
-        text: formatHumanTaskCreatedNotice({
-          task,
-          goalTitle: currentGoal?.title,
-          locale,
-          timezone: 'Asia/Shanghai',
-        }),
-      });
-    },
-  });
   return {
     root,
-    storage,
-    conversations,
+    ...instance,
     main,
     goal,
     goalConversation,
-    tools,
-    get syncCalls() {
-      return syncCalls;
-    },
-    setFailSync(value) {
-      failSync = value;
-    },
+    close: closeCurrent,
   };
 }
 
@@ -130,9 +159,20 @@ test('Goal background human task creation syncs one concise idempotent notice to
   assert.equal(first.output.syncedToMain, true);
   assert.match(first.output.note, /already sent to Main chat/i);
   assert.match(first.output.note, /Do not call goals_notify/i);
-  assert.equal(f.syncCalls, 1);
+  assert.equal(f.getAppendCalls(), 1);
 
-  // Replay with the same runId + callId must not re-invoke host sync or duplicate the notice.
+  // Persisted delivery receipt must be marked delivered and the pending marker cleared.
+  const persistedNotice = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_NOTICES_COLLECTION, first.output.taskId),
+  );
+  assert.equal(persistedNotice?.value.status, 'delivered');
+  assert.ok(persistedNotice?.value.messageId);
+  const pendingPage = await f.storage.transaction(context, (tx) =>
+    tx.list(HUMAN_TASK_NOTICES_PENDING_COLLECTION, { limit: 10 }),
+  );
+  assert.equal(pendingPage.items.length, 0);
+
+  // Replay with the same runId + callId observes the persisted receipt, confirms syncedToMain, and does not re-append.
   const replay = await f.tools.invoke(context, {
     name: 'tasks_create',
     callId: 'call-1',
@@ -142,8 +182,8 @@ test('Goal background human task creation syncs one concise idempotent notice to
   });
   assert.equal(replay.isError, false);
   assert.equal(replay.output.taskId, first.output.taskId);
-  assert.equal(replay.output.syncedToMain, undefined);
-  assert.equal(f.syncCalls, 1);
+  assert.equal(replay.output.syncedToMain, true);
+  assert.equal(f.getAppendCalls(), 1);
 
   // Main must receive exactly one visible notice and ZERO turns (never woken for an LLM turn).
   const snapshot = await f.conversations.snapshot(context);
@@ -151,6 +191,7 @@ test('Goal background human task creation syncs one concise idempotent notice to
   const mainMessages = snapshot.messages.filter((m) => m.conversationId === f.main.conversationId);
   assert.equal(mainMessages.length, 1);
   assert.equal(mainMessages[0].sourceRef, `task-created:${first.output.taskId}`);
+  assert.equal(mainMessages[0].messageId, persistedNotice.value.messageId);
   assert.equal(
     mainMessages[0].text,
     '已记待办「发送发版公告」（版本发布跟进 · 截止 12-25 18:00 · [去处理](https://im.example.com/chat/100)）',
@@ -192,7 +233,246 @@ test('Goal background human task creation syncs one concise idempotent notice to
   assert.doesNotMatch(pack.continuation, /Non-user message/);
 });
 
-test('non-Goal-background creations do not trigger host sync; Main background guides human_task_created and sync failure falls back cleanly', async (t) => {
+test('Goal background crash after createTask commits and before appendExternalMessage commits converges to one task and one Main notice on restart and replay', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const origin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'crash-before-append-run',
+    goalSession: true,
+    trigger: { kind: 'event', sourceId: 'evt-crash-1', summary: 'event' },
+  };
+  const inputA = {
+    worker: 'human',
+    title: '审批灰度放量',
+    description: '打开 [审批单](https://approve.example.com/101) 确认。',
+    dueAt: { date: '2026-12-26', time: '16:00', timezone: 'Asia/Shanghai' },
+    checkAt: null,
+  };
+  const inputB = {
+    worker: 'human',
+    title: '核对回滚预案',
+    description: '查看 [预案](https://docs.example.com/rollback)。',
+    dueAt: null,
+    checkAt: null,
+  };
+
+  // Crash window 1: tasks.create commits atomically with pending notice intent, then crashes before append commits.
+  f.setAppendMode('fail-before-append');
+  const crashA = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'call-a',
+    runId: origin.runId,
+    origin,
+    input: inputA,
+  });
+  assert.equal(crashA.isError, false);
+  assert.equal(crashA.output.syncedToMain, undefined);
+
+  const crashB = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'call-b',
+    runId: origin.runId,
+    origin,
+    input: inputB,
+  });
+  assert.equal(crashB.isError, false);
+  assert.equal(crashB.output.syncedToMain, undefined);
+
+  // Confirm both tasks and pending intents committed, while Main still has 0 notices.
+  const beforeRestart = await f.conversations.snapshot(context);
+  assert.equal(
+    beforeRestart.messages.filter((m) => m.conversationId === f.main.conversationId).length,
+    0,
+  );
+  const pendingBefore = await f.storage.transaction(context, (tx) =>
+    tx.list(HUMAN_TASK_NOTICES_PENDING_COLLECTION, { limit: 10 }),
+  );
+  assert.equal(pendingBefore.items.length, 2);
+
+  // Rename Goal title and close runtime to simulate a full process restart with locale & metadata drift.
+  await f.storage.goals.update(context.scope, {
+    goalId: f.goal.goalId,
+    expectedRevision: f.goal.revision,
+    patch: { title: 'Renamed Release Goal' },
+  });
+  await f.close();
+
+  const restarted = await openInstance(f.root, { locale: 'en' });
+  t.after(() => restarted.close());
+
+  // Path B: replay call-b BEFORE startup resume -> reconciles pending intent despite replayed:true, using frozen text.
+  const replayB = await restarted.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'call-b',
+    runId: origin.runId,
+    origin,
+    input: inputB,
+  });
+  assert.equal(replayB.isError, false);
+  assert.equal(replayB.output.taskId, crashB.output.taskId);
+  assert.equal(replayB.output.syncedToMain, true);
+  assert.equal(restarted.getAppendCalls(), 1);
+
+  // Path A: startup resume reconciles call-a independently even without any tool replay, and skips already-delivered call-b.
+  await restarted.humanTaskNotices.resume(context);
+  assert.equal(restarted.getAppendCalls(), 2);
+
+  // Replaying call-a afterwards observes the delivered receipt without duplicating.
+  const replayA = await restarted.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'call-a',
+    runId: origin.runId,
+    origin,
+    input: inputA,
+  });
+  assert.equal(replayA.isError, false);
+  assert.equal(replayA.output.taskId, crashA.output.taskId);
+  assert.equal(replayA.output.syncedToMain, true);
+  assert.equal(restarted.getAppendCalls(), 2);
+
+  // Converged state: 2 tasks total, 1 Main notice per task with original frozen zh-CN text, 0 pending markers.
+  const tasksPage = await restarted.storage.tasks.list(context.scope, f.goal.goalId, { limit: 20 });
+  assert.equal(tasksPage.items.length, 2);
+  const afterRestart = await restarted.conversations.snapshot(context);
+  const mainMessages = afterRestart.messages.filter(
+    (m) => m.conversationId === f.main.conversationId,
+  );
+  assert.equal(mainMessages.length, 2);
+  const msgA = mainMessages.find((m) => m.sourceRef === `task-created:${crashA.output.taskId}`);
+  const msgB = mainMessages.find((m) => m.sourceRef === `task-created:${crashB.output.taskId}`);
+  assert.equal(
+    msgA?.text,
+    '已记待办「审批灰度放量」（版本发布跟进 · 截止 12-26 16:00 · [去处理](https://approve.example.com/101)）',
+  );
+  assert.equal(
+    msgB?.text,
+    '已记待办「核对回滚预案」（版本发布跟进 · [去处理](https://docs.example.com/rollback)）',
+  );
+  const pendingAfter = await restarted.storage.transaction(context, (tx) =>
+    tx.list(HUMAN_TASK_NOTICES_PENDING_COLLECTION, { limit: 10 }),
+  );
+  assert.equal(pendingAfter.items.length, 0);
+});
+
+test('Goal background crash after appendExternalMessage commits and before delivery receipt/tool return converges without duplicates or digest conflicts', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const origin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'crash-after-append-run',
+    goalSession: true,
+    trigger: { kind: 'event', sourceId: 'evt-crash-2', summary: 'event' },
+  };
+  const inputA = {
+    worker: 'human',
+    title: '签署安全评估表',
+    description: '前往 [评估表](https://sec.example.com/form/1) 签署。',
+    dueAt: { date: '2026-12-27', time: '11:00', timezone: 'Asia/Shanghai' },
+    checkAt: null,
+  };
+  const inputB = {
+    worker: 'human',
+    title: '确认监控告警阈值',
+    description: '查看 [告警面板](https://obs.example.com/alerts)。',
+    dueAt: null,
+    checkAt: null,
+  };
+
+  // Crash window 2: appendExternalMessage commits durably, then Runtime crashes before marking delivered or returning tool result.
+  f.setAppendMode('fail-after-append');
+  const crashA = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'after-a',
+    runId: origin.runId,
+    origin,
+    input: inputA,
+  });
+  assert.equal(crashA.isError, false);
+  assert.equal(crashA.output.syncedToMain, undefined);
+
+  const crashB = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'after-b',
+    runId: origin.runId,
+    origin,
+    input: inputB,
+  });
+  assert.equal(crashB.isError, false);
+  assert.equal(crashB.output.syncedToMain, undefined);
+
+  // Main ALREADY has both messages, while both notice records are still pending!
+  const beforeRestart = await f.conversations.snapshot(context);
+  const preMessages = beforeRestart.messages.filter(
+    (m) => m.conversationId === f.main.conversationId,
+  );
+  assert.equal(preMessages.length, 2);
+  const noticeA = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_NOTICES_COLLECTION, crashA.output.taskId),
+  );
+  assert.equal(noticeA?.value.status, 'pending');
+
+  // Drift both Goal title and display language before restarting.
+  await f.storage.goals.update(context.scope, {
+    goalId: f.goal.goalId,
+    expectedRevision: f.goal.revision,
+    patch: { title: 'Post-Crash Goal Title' },
+  });
+  await f.close();
+
+  const restarted = await openInstance(f.root, { locale: 'en' });
+  t.after(() => restarted.close());
+
+  // Path A: tool replay reconciles using frozen text -> idempotent hit on task-created:<taskId>, marks delivered, returns syncedToMain:true.
+  const replayA = await restarted.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'after-a',
+    runId: origin.runId,
+    origin,
+    input: inputA,
+  });
+  assert.equal(replayA.isError, false);
+  assert.equal(replayA.output.taskId, crashA.output.taskId);
+  assert.equal(replayA.output.syncedToMain, true);
+
+  // Path B: startup resume reconciles after-b using frozen text -> idempotent hit, marks delivered, no conflict or duplicate.
+  await restarted.humanTaskNotices.resume(context);
+
+  const replayB = await restarted.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'after-b',
+    runId: origin.runId,
+    origin,
+    input: inputB,
+  });
+  assert.equal(replayB.isError, false);
+  assert.equal(replayB.output.taskId, crashB.output.taskId);
+  assert.equal(replayB.output.syncedToMain, true);
+
+  // Converged state: exact same 2 tasks, exact same 2 Main messageIds, both notices marked delivered, 0 pending markers.
+  const tasksPage = await restarted.storage.tasks.list(context.scope, f.goal.goalId, { limit: 20 });
+  assert.equal(tasksPage.items.length, 2);
+  const afterRestart = await restarted.conversations.snapshot(context);
+  const postMessages = afterRestart.messages.filter(
+    (m) => m.conversationId === f.main.conversationId,
+  );
+  assert.equal(postMessages.length, 2);
+  assert.deepEqual(
+    postMessages.map((m) => m.messageId),
+    preMessages.map((m) => m.messageId),
+  );
+  for (const taskId of [crashA.output.taskId, crashB.output.taskId]) {
+    const receipt = await restarted.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_COLLECTION, taskId),
+    );
+    assert.equal(receipt?.value.status, 'delivered');
+    assert.ok(receipt?.value.messageId);
+  }
+  const pendingAfter = await restarted.storage.transaction(context, (tx) =>
+    tx.list(HUMAN_TASK_NOTICES_PENDING_COLLECTION, { limit: 10 }),
+  );
+  assert.equal(pendingAfter.items.length, 0);
+});
+
+test('non-Goal-background creations do not trigger host sync; Main background guides human_task_created with itemRef and sync failure falls back cleanly', async (t) => {
   const f = await setup(t, 'en');
   const baseInput = {
     worker: 'human',
@@ -235,7 +515,7 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
   assert.equal(mainHuman.output.syncedToMain, undefined);
   assert.equal(mainHuman.output.note, undefined);
 
-  // 3. Main background turn -> no host sync, returns human_task_created guidance note.
+  // 3. Main background turn -> no host sync, persists host creation receipt, returns human_task_created + itemRef guidance note.
   const mainBg = await f.tools.invoke(context, {
     name: 'tasks_create',
     callId: 'main-bg',
@@ -250,8 +530,14 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
   assert.equal(mainBg.isError, false);
   assert.equal(mainBg.output.syncedToMain, undefined);
   assert.match(mainBg.output.note, /content\.purpose=human_task_created/);
+  assert.match(mainBg.output.note, new RegExp(mainBg.output.taskId));
+  const creationReceipt = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, mainBg.output.taskId),
+  );
+  assert.equal(creationReceipt?.value.runId, 'run-main-bg');
+  assert.equal(creationReceipt?.value.conversationId, f.main.conversationId);
 
-  // 4. Desktop manual creation (userTaskAction: true) -> no host sync, no extra note.
+  // 4. Desktop manual creation (userTaskAction: true) -> no host sync, no creation receipt, no extra note.
   const desktop = await f.tools.invoke(context, {
     name: 'tasks_create',
     callId: 'desktop-1',
@@ -263,6 +549,10 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
   assert.equal(desktop.isError, false);
   assert.equal(desktop.output.syncedToMain, undefined);
   assert.equal(desktop.output.note, undefined);
+  const desktopReceipt = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, desktop.output.taskId),
+  );
+  assert.equal(desktopReceipt, null);
 
   // 5. Goal background agent task -> no host sync.
   const goalBgAgent = await f.tools.invoke(context, {
@@ -278,10 +568,10 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
     input: { ...baseInput, worker: 'agent' },
   });
   assert.equal(goalBgAgent.isError, false);
-  assert.equal(f.syncCalls, 0);
+  assert.equal(f.getAppendCalls(), 0);
 
   // 6. Goal background human task when host sync throws -> creation succeeds, omits syncedToMain, asks Goal to use goals_notify.
-  f.setFailSync(true);
+  f.setAppendMode('fail-before-append');
   const failedSync = await f.tools.invoke(context, {
     name: 'tasks_create',
     callId: 'goal-bg-fail',
@@ -298,7 +588,7 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
   assert.ok(failedSync.output.taskId);
   assert.equal(failedSync.output.syncedToMain, undefined);
   assert.match(failedSync.output.note, /goals_notify/);
-  assert.equal(f.syncCalls, 1);
+  assert.equal(f.getAppendCalls(), 1);
 });
 
 test('tasks_edit and tasks_delete emit evidence note for human done, no note for routine edits, and consent note for agent->human, closed, and delete', async (t) => {
@@ -416,23 +706,30 @@ test('tasks_edit and tasks_delete emit evidence note for human done, no note for
   assert.match(deleted.output.note, /explicitly agreed/i);
 });
 
-test('request_output with human_task_created bypasses review and quota in Main, blocks Goal, and keeps legacy human_task_proposal readable', async (t) => {
+test('request_output with human_task_created requires host creation evidence, settles once per saved task, routes unverified notices to normal policy, and keeps legacy human_task_proposal recovery separate', async (t) => {
   const f = await setup(t);
   let reviewerCalls = 0;
+  const outputConversations = {
+    ...f.conversations,
+    async main(ctx) {
+      const main = await f.conversations.main(ctx);
+      return { ...main, runtimeProfileId: 'test', runtimeModel: { id: 'mock-reviewer' } };
+    },
+  };
   const outputs = createUnifiedOutput({
     storage: f.storage,
-    conversations: f.conversations,
-    scheduler: () => undefined,
+    conversations: outputConversations,
+    scheduler: () => ({ clock: { schedule() {}, cancel() {} } }),
     runtimes: {
       nativeInferenceModels: async () => [],
       complete: async () => {
         reviewerCalls++;
-        return JSON.stringify({ decision: 'suppress', reason: 'should_not_review' });
+        return JSON.stringify({ decision: 'suppress', reason: 'normal_review_policy' });
       },
     },
   });
   t.after(() => outputs.close());
-  // Enforce strict quiet hours, zero dailyLimit, and long cooldown to prove inapp bypass.
+  // Enforce strict quiet hours, zero dailyLimit, and long cooldown to prove verified inapp bypass.
   await outputs.settings(context, {
     quietEnabled: true,
     quietStart: 0,
@@ -447,8 +744,13 @@ test('request_output with human_task_created bypasses review and quota in Main, 
     runId: 'main-bg-output',
     trigger: { kind: 'event', sourceId: 'evt-bg', summary: 'event' },
   };
+  const otherMainBgOrigin = {
+    conversationId: f.main.conversationId,
+    runId: 'main-bg-other-run',
+    trigger: { kind: 'event', sourceId: 'evt-bg-2', summary: 'event' },
+  };
 
-  // New model input rejects retired human_task_proposal.
+  // 1. New model input rejects retired human_task_proposal.
   const rejectedLegacyInput = await outputTool.invoke(context, {
     name: 'request_output',
     callId: 'legacy-input',
@@ -462,7 +764,7 @@ test('request_output with human_task_created bypasses review and quota in Main, 
   assert.equal(rejectedLegacyInput.isError, true);
   assert.equal(rejectedLegacyInput.output.error, 'invalid_input');
 
-  // Goal session cannot use content.purpose=human_task_created.
+  // 2. Goal session cannot use content.purpose=human_task_created.
   const goalAttempt = await outputTool.invoke(context, {
     name: 'request_output',
     callId: 'goal-purpose',
@@ -482,14 +784,31 @@ test('request_output with human_task_created bypasses review and quota in Main, 
   assert.equal(goalAttempt.output.error, 'forbidden');
   assert.equal(goalAttempt.output.message, 'proposal_requires_main');
 
-  // Main background turn with purpose=human_task_created bypasses review & quota with decision=inapp.
+  // 3. Valid Main background human task creation + matching itemRef -> host-verified inapp bypass, delivers once.
+  const createdTask = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'create-human-1',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      worker: 'human',
+      title: '回复财务邮件',
+      description: '确认 Q4 预算明细',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(createdTask.isError, false);
+  const taskId = createdTask.output.taskId;
+
   const createdNotice = await outputTool.invoke(context, {
     name: 'request_output',
-    callId: 'main-created',
+    callId: 'main-created-1',
     runId: mainBgOrigin.runId,
     origin: mainBgOrigin,
     input: {
       reason: 'update',
+      itemRef: { type: 'task', id: taskId },
       content: {
         type: 'text',
         text: '已记待办「回复财务邮件」',
@@ -504,7 +823,303 @@ test('request_output with human_task_created bypasses review and quota in Main, 
   assert.equal(settled.status, 'written');
   assert.equal(reviewerCalls, 0);
 
-  // Historical persisted human_task_proposal record still processes cleanly without error.
+  const visibleMainMessages = async () =>
+    (await f.conversations.snapshot(context)).messages.filter(
+      (m) =>
+        m.conversationId === f.main.conversationId &&
+        !(m.sourceRef ?? '').startsWith('output-receipt:'),
+    );
+  assert.equal((await visibleMainMessages()).length, 1);
+
+  // 4. Duplicate human_task_created requests for the same saved task (different wording & callId) do not create another notice.
+  const duplicateNotice = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'main-created-1-dup',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: taskId },
+      content: {
+        type: 'text',
+        text: '再提醒一次：已记待办「回复财务邮件」',
+        purpose: 'human_task_created',
+      },
+    },
+  });
+  assert.equal(duplicateNotice.isError, false);
+  const dupSettled = await settledOutput(outputs, duplicateNotice.output.requestId);
+  assert.equal(dupSettled.mergedInto, createdNotice.output.requestId);
+  assert.equal(dupSettled.status, 'written');
+  assert.equal(reviewerCalls, 0);
+  assert.equal((await visibleMainMessages()).length, 1);
+
+  // Concurrent duplicate requests for a second saved human task also settle to exactly one Main notice.
+  const createdTask2 = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'create-human-2',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      worker: 'human',
+      title: '核对合同条款',
+      description: '查看法务修订意见',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(createdTask2.isError, false);
+  const [race1, race2] = await Promise.all([
+    outputTool.invoke(context, {
+      name: 'request_output',
+      callId: 'race-a',
+      runId: mainBgOrigin.runId,
+      origin: mainBgOrigin,
+      input: {
+        reason: 'update',
+        itemRef: { type: 'task', id: createdTask2.output.taskId },
+        content: { type: 'text', text: '已记待办「核对合同条款」', purpose: 'human_task_created' },
+      },
+    }),
+    outputTool.invoke(context, {
+      name: 'request_output',
+      callId: 'race-b',
+      runId: mainBgOrigin.runId,
+      origin: mainBgOrigin,
+      input: {
+        reason: 'update',
+        itemRef: { type: 'task', id: createdTask2.output.taskId },
+        content: {
+          type: 'text',
+          text: '补充通知：已记待办「核对合同条款」',
+          purpose: 'human_task_created',
+        },
+      },
+    }),
+  ]);
+  assert.equal(race1.isError, false);
+  assert.equal(race2.isError, false);
+  const [settledRace1, settledRace2] = await Promise.all([
+    settledOutput(outputs, race1.output.requestId),
+    settledOutput(outputs, race2.output.requestId),
+  ]);
+  assert.equal(settledRace1.status, 'written');
+  assert.equal(settledRace2.status, 'written');
+  assert.equal(
+    Boolean(settledRace1.mergedInto) !== Boolean(settledRace2.mergedInto),
+    true,
+    'exactly one concurrent duplicate should merge into the other',
+  );
+  assert.equal(reviewerCalls, 0);
+  assert.equal((await visibleMainMessages()).length, 2);
+
+  // 5. Notices without matching creation evidence fall back to the normal output review policy (no inapp bypass):
+  // 5a. Missing itemRef -> normal reviewer runs and suppresses.
+  const missingRef = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-missing-ref',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      content: { type: 'text', text: '假装创建了待办', purpose: 'human_task_created' },
+    },
+  });
+  assert.equal(missingRef.isError, false);
+  const missingRefSettled = await settledOutput(outputs, missingRef.output.requestId);
+  assert.equal(missingRefSettled.decision, 'suppress');
+  assert.equal(missingRefSettled.reason, 'normal_review_policy');
+  assert.equal(missingRefSettled.status, 'suppressed');
+  assert.equal(reviewerCalls, 1);
+
+  // 5b. Nonexistent task itemRef -> denied by normal output policy (item_not_found).
+  const missingTask = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-nonexistent-task',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: 'nonexistent-task-id' },
+      content: { type: 'text', text: '不存在的待办', purpose: 'human_task_created' },
+    },
+  });
+  assert.equal(missingTask.isError, true);
+  assert.equal(missingTask.output.error, 'forbidden');
+  assert.equal(missingTask.output.message, 'item_not_found');
+
+  // 5c. Wrong run (referencing taskId created in mainBgOrigin from otherMainBgOrigin) -> normal output policy runs.
+  const wrongRun = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-wrong-run',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: taskId },
+      content: { type: 'text', text: '跨 run 引用已保存的待办', purpose: 'human_task_created' },
+    },
+  });
+  assert.equal(wrongRun.isError, false);
+  const wrongRunSettled = await settledOutput(outputs, wrongRun.output.requestId);
+  assert.equal(wrongRunSettled.decision, 'suppress');
+  assert.equal(wrongRunSettled.reason, 'normal_review_policy');
+  assert.equal(reviewerCalls, 2);
+
+  // 5d. Non-human task (worker=agent created in the same Main background run) -> normal output policy runs.
+  const agentTask = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'create-agent-same-run',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      worker: 'agent',
+      title: '自动巡检脚本',
+      description: 'Agent 自己执行的任务',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(agentTask.isError, false);
+  const nonHuman = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-agent-task',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: agentTask.output.taskId },
+      content: {
+        type: 'text',
+        text: '把 agent 任务伪装成 human_task_created',
+        purpose: 'human_task_created',
+      },
+    },
+  });
+  assert.equal(nonHuman.isError, false);
+  const nonHumanSettled = await settledOutput(outputs, nonHuman.output.requestId);
+  assert.equal(nonHumanSettled.decision, 'suppress');
+  assert.equal(nonHumanSettled.reason, 'normal_review_policy');
+  assert.equal(reviewerCalls, 3);
+
+  // 5e. Task owned by another conversation (Goal session human task) -> normal output policy runs.
+  const goalOwnedHuman = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'create-goal-human',
+    runId: 'goal-bg-other',
+    origin: {
+      conversationId: f.goalConversation.conversationId,
+      runId: 'goal-bg-other',
+      goalSession: true,
+      trigger: { kind: 'human', messageId: 'm-g' },
+    },
+    input: {
+      worker: 'human',
+      title: 'Goal 内人类待办',
+      description: '归属 Goal 会话',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(goalOwnedHuman.isError, false);
+  const wrongConversation = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-goal-task',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: goalOwnedHuman.output.taskId },
+      content: { type: 'text', text: '引用 Goal 待办', purpose: 'human_task_created' },
+    },
+  });
+  assert.equal(wrongConversation.isError, false);
+  const wrongConvSettled = await settledOutput(outputs, wrongConversation.output.requestId);
+  assert.equal(wrongConvSettled.decision, 'suppress');
+  assert.equal(wrongConvSettled.reason, 'normal_review_policy');
+  assert.equal(reviewerCalls, 4);
+
+  // 5f. Desktop manual human task (userTaskAction: true, no host Main-run receipt) -> normal output policy runs.
+  const desktopHuman = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'create-desktop-human',
+    runId: 'desktop',
+    taskOwner: { conversationId: f.main.conversationId },
+    userTaskAction: true,
+    input: {
+      worker: 'human',
+      title: '桌面手动新建待办',
+      description: '手动建的待办',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(desktopHuman.isError, false);
+  const desktopAttempt = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-desktop-task',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: desktopHuman.output.taskId },
+      content: { type: 'text', text: '引用桌面手动待办', purpose: 'human_task_created' },
+    },
+  });
+  assert.equal(desktopAttempt.isError, false);
+  const desktopSettled = await settledOutput(outputs, desktopAttempt.output.requestId);
+  assert.equal(desktopSettled.decision, 'suppress');
+  assert.equal(desktopSettled.reason, 'normal_review_policy');
+  assert.equal(reviewerCalls, 5);
+
+  // 5g. Human task reassigned to worker=agent in the same run before request_output -> normal output policy runs.
+  const reassignedTask = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'create-then-reassign',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      worker: 'human',
+      title: '先建人后改机任务',
+      description: '稍后改派为 agent',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(reassignedTask.isError, false);
+  const toAgent = await f.tools.invoke(context, {
+    name: 'tasks_edit',
+    callId: 'edit-to-agent',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      taskId: reassignedTask.output.taskId,
+      expectedRevision: 1,
+      patch: { worker: 'agent' },
+    },
+  });
+  assert.equal(toAgent.isError, false);
+  const reassignedAttempt = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'unverified-reassigned-task',
+    runId: otherMainBgOrigin.runId,
+    origin: otherMainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: reassignedTask.output.taskId },
+      content: { type: 'text', text: '已改派为 agent 的任务', purpose: 'human_task_created' },
+    },
+  });
+  assert.equal(reassignedAttempt.isError, false);
+  const reassignedSettled = await settledOutput(outputs, reassignedAttempt.output.requestId);
+  assert.equal(reassignedSettled.decision, 'suppress');
+  assert.equal(reassignedSettled.reason, 'normal_review_policy');
+  assert.equal(reviewerCalls, 6);
+
+  // None of the unverified attempts wrote a Main message.
+  assert.equal((await visibleMainMessages()).length, 2);
+
+  // 6. Historical persisted human_task_proposal record recovery remains separate from the new receipt check and works unchanged.
   const legacyPersisted = await outputs.request(
     context,
     {
@@ -515,13 +1130,67 @@ test('request_output with human_task_created bypasses review and quota in Main, 
         purpose: 'human_task_proposal',
       },
     },
-    { origin: mainBgOrigin, callId: 'legacy-persisted' },
+    { origin: otherMainBgOrigin, callId: 'legacy-persisted' },
   );
   const legacySettled = await settledOutput(outputs, legacyPersisted.requestId);
   assert.equal(legacySettled.decision, 'inapp');
   assert.equal(legacySettled.reason, 'human_task_proposal');
   assert.equal(legacySettled.status, 'written');
-  assert.equal(reviewerCalls, 0);
+  assert.equal(reviewerCalls, 6);
+  assert.equal((await visibleMainMessages()).length, 3);
+
+  // Also verify cold resume of a pre-existing persisted `accepted` legacy human_task_proposal record.
+  const resumedLegacyId = 'legacy-persisted-resume-record';
+  await f.storage.transaction(context, (tx) =>
+    tx.put('output-requests', {
+      id: resumedLegacyId,
+      expectedRevision: null,
+      value: {
+        requestId: resumedLegacyId,
+        version: 1,
+        principalId: context.principalId,
+        origin: otherMainBgOrigin,
+        callId: 'legacy-resume-call',
+        input: {
+          reason: 'update',
+          content: {
+            type: 'text',
+            text: 'Recovered legacy proposal after restart',
+            purpose: 'human_task_proposal',
+          },
+        },
+        direct: false,
+        evidenceVersion: 'legacy-hash',
+        fingerprint: 'legacy-fp',
+        createdAt: new Date().toISOString(),
+        notifiedVersion: 0,
+        status: 'accepted',
+        reason: 'accepted',
+        deliveries: [],
+      },
+    }),
+  );
+  // Compute matching evidenceVersion via resolve so recovery proceeds through process() as on real restart.
+  const realEvidenceHash = (
+    await f.storage.transaction(context, (tx) =>
+      tx.get('output-requests', legacyPersisted.requestId),
+    )
+  ).value.evidenceVersion;
+  await f.storage.transaction(context, async (tx) => {
+    const row = await tx.get('output-requests', resumedLegacyId);
+    await tx.put('output-requests', {
+      id: resumedLegacyId,
+      expectedRevision: row.revision,
+      value: { ...row.value, evidenceVersion: realEvidenceHash },
+    });
+  });
+  await outputs.resume(context);
+  const recoveredLegacy = await settledOutput(outputs, resumedLegacyId);
+  assert.equal(recoveredLegacy.decision, 'inapp');
+  assert.equal(recoveredLegacy.reason, 'human_task_proposal');
+  assert.equal(recoveredLegacy.status, 'written');
+  assert.equal(reviewerCalls, 6);
+  assert.equal((await visibleMainMessages()).length, 4);
 });
 
 test('existing unmodified schedule.goal-checkin@1.1.0 upgrades smoothly to 1.2.0 while preserving user-edited instructions', async (t) => {

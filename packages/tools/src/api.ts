@@ -1,10 +1,10 @@
 import type { GoalMutationHooks } from '@hi-harness/goals';
+import type { PendingHumanTaskNoticeInput } from '@hi-harness/storage';
 import type {
   JsonValue,
   ProgressAttachmentMeta,
   ProgressCoverMeta,
   RequestContext,
-  Task,
   TaskOwner,
   ToolOrigin,
 } from '@hi-harness/contracts';
@@ -17,11 +17,14 @@ export type ProgressCoverInput =
   | { path: string; alt?: string };
 
 export interface GoalToolServiceOptions extends GoalMutationHooks {
-  /** Sync a brief host notice to Main when a Goal background turn creates a human Task. */
-  onHumanTaskCreated?(
-    context: RequestContext,
-    input: { task: Task; owner: TaskOwner; origin: ToolOrigin },
-  ): Promise<void>;
+  /** Durable Main notice sync for Goal background human Task creation (atomic intent + independent reconciliation). */
+  humanTaskNotice?: {
+    prepare(
+      context: RequestContext,
+      input: { title: string; description: string; dueAt: string | null; owner: TaskOwner },
+    ): Promise<PendingHumanTaskNoticeInput>;
+    deliver(context: RequestContext, taskId: string): Promise<boolean>;
+  };
   enabled?(): boolean;
   /**
    * 解析可信调用来源对应的 Task 归属：Goal 会话归该 Goal，其他会话归该会话。

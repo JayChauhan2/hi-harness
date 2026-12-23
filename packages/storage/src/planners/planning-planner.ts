@@ -13,29 +13,35 @@ import {
   type Task,
   type TaskConfirmationReceipt,
 } from '@hi-harness/contracts';
-import type {
-  AppendGoalProgressInput,
-  AppendGoalProgressResult,
-  CreateStoredGoalInput,
-  CreateStoredTaskInput,
-  DeleteStoredTaskInput,
-  FeedProgressV2Query,
-  FeedProgressV2Result,
-  GoalProgressQuota,
-  GoalProgressStore,
-  GoalRecord,
-  GoalStorageScope,
-  GoalStore,
-  GoalUpdateResult,
-  ListStoredGoalsQuery,
-  ListStoredTasksQuery,
-  ProgressRecordWithMeta,
-  TaskCreateResult,
-  TaskDeleteResult,
-  TaskEditResult,
-  TaskStore,
-  UpdateStoredGoalInput,
-  UpdateStoredTaskInput,
+import {
+  HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+  HUMAN_TASK_NOTICES_COLLECTION,
+  HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+  type AppendGoalProgressInput,
+  type AppendGoalProgressResult,
+  type CreateStoredGoalInput,
+  type CreateStoredTaskInput,
+  type DeleteStoredTaskInput,
+  type FeedProgressV2Query,
+  type FeedProgressV2Result,
+  type GoalProgressQuota,
+  type GoalProgressStore,
+  type GoalRecord,
+  type GoalStorageScope,
+  type GoalStore,
+  type GoalUpdateResult,
+  type HumanTaskCreationReceipt,
+  type HumanTaskNoticeRecord,
+  type ListStoredGoalsQuery,
+  type ListStoredTasksQuery,
+  type PendingHumanTaskNoticeMarker,
+  type ProgressRecordWithMeta,
+  type TaskCreateResult,
+  type TaskDeleteResult,
+  type TaskEditResult,
+  type TaskStore,
+  type UpdateStoredGoalInput,
+  type UpdateStoredTaskInput,
 } from '../api.js';
 import type { MonotonicIdAllocator } from '../core/monotonic-id.js';
 import type { LogicalMutation, LogicalMutationBatch } from '../core/mutations.js';
@@ -782,6 +788,65 @@ export function createPlanningPlanners(deps: PlanningPlannerDeps): PlannedPlanni
           key: task.taskId,
           state: toTaskState(scope, task, ownerPrincipalId),
         });
+        if (input.pendingNotice && task.worker === 'human') {
+          const key = `task-created:${task.taskId}`;
+          const notice: HumanTaskNoticeRecord = {
+            taskId: task.taskId,
+            principalId: input.pendingNotice.principalId,
+            conversationId: input.pendingNotice.conversationId,
+            messageKey: key,
+            sourceRef: key,
+            text: input.pendingNotice.text,
+            status: 'pending',
+            createdAt: now,
+          };
+          const marker: PendingHumanTaskNoticeMarker = {
+            taskId: task.taskId,
+            principalId: input.pendingNotice.principalId,
+            createdAt: now,
+          };
+          mutations.push(
+            {
+              op: 'record.put',
+              scope,
+              streamDomain: 'main',
+              collection: HUMAN_TASK_NOTICES_COLLECTION,
+              id: task.taskId,
+              revision: 1,
+              expectedRevision: null,
+              value: notice as unknown as JsonValue,
+            },
+            {
+              op: 'record.put',
+              scope,
+              streamDomain: 'main',
+              collection: HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+              id: task.taskId,
+              revision: 1,
+              expectedRevision: null,
+              value: marker as unknown as JsonValue,
+            },
+          );
+        }
+        if (input.creationReceipt && task.worker === 'human') {
+          const receipt: HumanTaskCreationReceipt = {
+            taskId: task.taskId,
+            principalId: input.creationReceipt.principalId,
+            conversationId: input.creationReceipt.conversationId,
+            runId: input.creationReceipt.runId,
+            createdAt: now,
+          };
+          mutations.push({
+            op: 'record.put',
+            scope,
+            streamDomain: 'main',
+            collection: HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+            id: task.taskId,
+            revision: 1,
+            expectedRevision: null,
+            value: receipt as unknown as JsonValue,
+          });
+        }
         try {
           await commitMain(scope, mutations, now);
         } catch (error) {
