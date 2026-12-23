@@ -205,7 +205,8 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(deepInsightMd, /结论先行（BLUF）/);
   assert.match(deepInsightMd, /严禁凭空编造假想场景/);
   assert.match(deepInsightMd, /硬禁复读宿主系统运行规则/);
-  assert.match(deepInsightMd, /Dwarkesh Podcast/);
+  assert.match(deepInsightMd, /Latent Space/);
+  assert.match(deepInsightMd, /BestBlogs/);
   assert.match(deepInsightMd, /严禁谜语式、悬念式、卖关子标题/);
   assert.match(deepInsightMd, /不硬凑比喻/);
   assert.match(deepInsightMd, /1,200–1,800 字/);
@@ -307,11 +308,16 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
   assert.match(sourcesMd, /广域热榜（Broad Radar）/);
   assert.match(sourcesMd, /垂域一手（Vertical Primary）/);
   assert.match(sourcesMd, /深度洞见实证源池（播客逐字稿 \/ 一线实践复盘 \/ 深度长文）/);
-  assert.match(sourcesMd, /dwarkesh\.com\/feed/);
+  assert.match(sourcesMd, /bestblogs\.dev\/feeds\/rss\?category=Artificial_Intelligence/);
+  assert.match(sourcesMd, /bestblogs\.dev\/feeds\/rss\?category=Programming_Technology/);
   assert.match(sourcesMd, /latent\.space\/feed/);
-  assert.match(sourcesMd, /eugeneyan\.com\/rss/);
+  assert.match(sourcesMd, /feeds\.transistor\.fm\/acquired/);
+  assert.match(sourcesMd, /eugeneyan\.com\/rss\//);
   assert.match(sourcesMd, /hamel\.dev\/index\.xml/);
+  assert.match(sourcesMd, /十字路口Crossing/);
+  assert.match(sourcesMd, /张小珺｜商业访谈录/);
   assert.match(sourcesMd, /podcast transcript OR postmortem OR lessons learned/);
+  assert.doesNotMatch(sourcesMd, /dwarkesh\.com|aaronsw\.com\/pgessays\.rss/i);
   assert.match(sourcesMd, /--limit 50/);
   assert.match(sourcesMd, /\.index\.txt/);
   assert.match(sourcesMd, /fetch-feed\.mjs/);

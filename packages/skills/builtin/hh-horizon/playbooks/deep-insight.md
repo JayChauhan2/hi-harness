@@ -7,7 +7,7 @@
 - **两条唯一合法切入路径（全领域通用，严禁空想说教）**：
   - **路径 A（存在具体真实难题）**：仅当对话或工作区存在用户**明确具体的当下难题、真实决策或追问**时，才直接围绕该问题切入（**仅凭宽泛职业/方向标签如「我做 AI Agent 架构」绝不足以编造假想场景**）。
   - **路径 B（默认 / 尚无具体个人难题）**：**严禁凭空编造假想场景（「假设一个五步智能体超时」「想象你给客户发报价」）强行讲教科书道理**！必须立足经 Step 2B/3 订阅源 + 定向 `webSearch` + `fetch-article.mjs` 实测抓回的**真实外部一手实证来源**（见 `sources.md`「深度洞见实证源池」）：
-    - 高信噪**播客逐字稿与深度访谈**（如 Dwarkesh Podcast、Latent Space、Lenny's Podcast、Acquired、Stratechery、十字路口/张小珺/乱翻书，或用户所在领域的顶级访谈）；
+    - 高信噪**播客逐字稿与深度访谈**（如 BestBlogs 精选播客、Latent Space、Lenny's Podcast、Acquired、Stratechery、十字路口Crossing/张小珺｜商业访谈录/乱翻书，或用户所在领域的顶级访谈）；
     - **真实一线实践复盘、工程/事故 Post-mortem 与一线建设者长文**（如 Anthropic Engineering、Martin Fowler、Simon Willison、Paul Graham、Eugene Yan、Hamel Husain、美团技术团队，或金融/产品/科研/商业真实复盘）；
     - **实证行业/学术研究与深度拆解**。
 - **硬禁复读宿主系统运行规则（Anti-Parroting）**：**严禁**把宿主系统或 Agent 框架的内部运行规则（如「请求已接受不等于已完成」「定时触发不等于已交付」「未拿回执不得宣称完成」等）重新包装成「深度洞见」文章。

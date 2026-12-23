@@ -119,16 +119,22 @@
 
 ### 深度洞见实证源池（播客逐字稿 / 一线实践复盘 / 深度长文）
 
-撰写 `method`（深度洞见）时，如对话无具体个人难题，**严禁凭空编造假想场景或复读宿主运行规则**——优先从以下跨领域实证源或定向 `webSearch` 检索范式实测抓取真实访谈、一线复盘与实证长文（经 `fetch-article.mjs` 核验后从真案例升维）：
+撰写 `method`（深度洞见）时，如对话无具体个人难题，**严禁凭空编造假想场景或复读宿主运行规则**——优先从以下经实测可用的跨领域 RSS 源或定向 `webSearch` 实测抓取真实访谈逐字稿、一线复盘与实证长文（经 `fetch-article.mjs` 核验后从真案例升维）：
 
-- **高信噪播客逐字稿与深度访谈**：
-  - 科技与前沿研究：Dwarkesh Podcast（`https://www.dwarkesh.com/feed`）、Latent Space（`https://www.latent.space/feed`）
-  - 产品、组织与商业：Lenny's Podcast / Newsletter（`https://www.lennysnewsletter.com/feed`）、Acquired（`https://www.acquired.fm/`）、Stratechery（`https://stratechery.com/feed/`）
-  - 中文深度访谈与一线商业/科技播客：十字路口、张小珺、乱翻书（经定向 `webSearch` 定位公开逐字稿/一手实录页，核验具体原话与出处）
+- **高信噪播客逐字稿与深度长文精选（均支持 `fetch-feed.mjs` 直连）**：
+  - BestBlogs AI 中英文深度播客与长文精选（含中文深度访谈/播客精编）：`https://www.bestblogs.dev/feeds/rss?category=Artificial_Intelligence`
+  - BestBlogs Tech 播客与工程长文（含工程播客与中文深度实践）：`https://www.bestblogs.dev/feeds/rss?category=Programming_Technology`
+  - Latent Space（完整 AI 工程师访谈逐字稿 RSS）：`https://www.latent.space/feed`
+  - Lenny's Newsletter & Podcast（产品/PM/增长一线实证访谈全文）：`https://www.lennysnewsletter.com/feed`
+  - Acquired Podcast RSS（科技与商业公司深度复盘）：`https://feeds.transistor.fm/acquired`
+  - Stratechery（科技与商业战略长文）：`https://stratechery.com/feed/`
 - **真实一线实践复盘与建设者长文**：
-  - 工程与 AI 实践：Anthropic Engineering（`https://www.anthropic.com/engineering`）、Martin Fowler（`https://martinfowler.com/feed.atom`）、Simon Willison（`https://simonwillison.net/atom/everything/`）、Eugene Yan（`https://eugeneyan.com/rss/`）、Hamel Husain（`https://hamel.dev/index.xml`）、美团技术团队（`https://tech.meituan.com/feed`）
-  - 创业、策略与通用决策：Paul Graham Essays（`https://paulgraham.com/articles.html`）、NN/g（`https://www.nngroup.com/feed/rss/`）
-- **通用定向 `webSearch` 实证检索范式（全领域适用）**：`<topic> podcast transcript OR postmortem OR lessons learned`、`<主题> 播客 逐字稿 OR 一线复盘 OR 踩坑总结`，抓回真实一手长文与数据后再提炼普适原则。
+  - Eugene Yan（应用 AI 与评测一线实践）：`https://eugeneyan.com/rss/`
+  - Hamel Husain（AI 工程与评测深度复盘）：`https://hamel.dev/index.xml`
+  - Anthropic Engineering：`https://www.anthropic.com/engineering` · Martin Fowler：`https://martinfowler.com/feed.atom` · Simon Willison：`https://simonwillison.net/atom/everything/` · 美团技术团队：`https://tech.meituan.com/feed` · NN/g：`https://www.nngroup.com/feed/rss/`
+- **中文头部深度访谈播客与通用定向检索（全领域适用）**：
+  - 针对逐字稿主要发在公众号的中文头部访谈（**十字路口Crossing / 张小珺｜商业访谈录 @语言即世界 / 晚点 / 乱翻书**），优先通过 **BestBlogs RSS** 发现，或用定向 `webSearch`（`"十字路口" 逐字稿` / `"张小珺" 商业访谈录 逐字稿` / `播客访谈全文`）定位公开全文页后经 `fetch-article.mjs` 深读；
+  - 其他领域通用检索范式：`<topic> podcast transcript OR postmortem OR lessons learned`、`<主题> 播客 逐字稿 OR 一线复盘 OR 踩坑总结`。
 
 ### 可扩展源门户站（Discovery & Expansion Portals）
 
