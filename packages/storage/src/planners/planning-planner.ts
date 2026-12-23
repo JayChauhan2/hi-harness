@@ -963,19 +963,51 @@ export function createPlanningPlanners(deps: PlanningPlannerDeps): PlannedPlanni
           current.goalId,
           callingPrincipal,
         );
-        await commitMain(
-          scope,
-          [
-            {
-              op: 'entity.put',
-              entityType: 'task',
+        const mutations: LogicalMutation[] = [
+          {
+            op: 'entity.put',
+            entityType: 'task',
+            scope,
+            key: updatedTask.taskId,
+            state: toTaskState(scope, updatedTask, ownerPrincipalId),
+          },
+        ];
+        if (
+          current.worker === 'human' &&
+          (updatedTask.worker !== 'human' ||
+            updatedTask.state === 'done' ||
+            updatedTask.state === 'closed')
+        ) {
+          const pendingRev = await readGateway.reader.records.getRevision(
+            scope,
+            HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+            input.taskId,
+          );
+          if (pendingRev !== null) {
+            const noticeRow = await readGateway.reader.records.get<HumanTaskNoticeRecord>(
               scope,
-              key: updatedTask.taskId,
-              state: toTaskState(scope, updatedTask, ownerPrincipalId),
-            },
-          ],
-          now,
-        );
+              HUMAN_TASK_NOTICES_COLLECTION,
+              input.taskId,
+            );
+            if (noticeRow?.value.status === 'pending') {
+              mutations.push({
+                op: 'record.delete',
+                scope,
+                streamDomain: 'main',
+                collection: HUMAN_TASK_NOTICES_COLLECTION,
+                id: input.taskId,
+              });
+            }
+            mutations.push({
+              op: 'record.delete',
+              scope,
+              streamDomain: 'main',
+              collection: HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+              id: input.taskId,
+            });
+          }
+        }
+        await commitMain(scope, mutations, now);
         return { status: 'updated', task: updatedTask };
       });
     },
@@ -1032,36 +1064,59 @@ export function createPlanningPlanners(deps: PlanningPlannerDeps): PlannedPlanni
           }
         }
 
-        mutations.push(
-          {
-            op: 'entity.delete',
-            entityType: 'task',
-            scope,
-            target: { kind: 'key', key: input.taskId },
-            ...(ownerPrincipalId !== undefined ? { ownerPrincipalId } : {}),
-          },
-          {
-            op: 'record.delete',
-            scope,
-            streamDomain: 'main',
-            collection: HUMAN_TASK_NOTICES_COLLECTION,
-            id: input.taskId,
-          },
-          {
-            op: 'record.delete',
-            scope,
-            streamDomain: 'main',
-            collection: HUMAN_TASK_NOTICES_PENDING_COLLECTION,
-            id: input.taskId,
-          },
-          {
-            op: 'record.delete',
-            scope,
-            streamDomain: 'main',
-            collection: HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
-            id: input.taskId,
-          },
-        );
+        mutations.push({
+          op: 'entity.delete',
+          entityType: 'task',
+          scope,
+          target: { kind: 'key', key: input.taskId },
+          ...(ownerPrincipalId !== undefined ? { ownerPrincipalId } : {}),
+        });
+        if (current.worker === 'human') {
+          const [noticeRev, pendingRev, receiptRev] = await Promise.all([
+            readGateway.reader.records.getRevision(
+              scope,
+              HUMAN_TASK_NOTICES_COLLECTION,
+              input.taskId,
+            ),
+            readGateway.reader.records.getRevision(
+              scope,
+              HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+              input.taskId,
+            ),
+            readGateway.reader.records.getRevision(
+              scope,
+              HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+              input.taskId,
+            ),
+          ]);
+          if (noticeRev !== null) {
+            mutations.push({
+              op: 'record.delete',
+              scope,
+              streamDomain: 'main',
+              collection: HUMAN_TASK_NOTICES_COLLECTION,
+              id: input.taskId,
+            });
+          }
+          if (pendingRev !== null) {
+            mutations.push({
+              op: 'record.delete',
+              scope,
+              streamDomain: 'main',
+              collection: HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+              id: input.taskId,
+            });
+          }
+          if (receiptRev !== null) {
+            mutations.push({
+              op: 'record.delete',
+              scope,
+              streamDomain: 'main',
+              collection: HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+              id: input.taskId,
+            });
+          }
+        }
 
         await commitMain(scope, mutations, now, current.goalId);
         return {

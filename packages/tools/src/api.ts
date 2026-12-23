@@ -9,7 +9,11 @@ import type {
 } from '@hi-harness/contracts';
 import type { GoalToolName } from './goal-definitions.js';
 
-export type HumanTaskMainNoticeStatus = 'synced' | 'sync_failed' | 'main_background_pending';
+export type HumanTaskMainNoticeStatus =
+  | 'synced'
+  | 'skipped'
+  | 'sync_failed'
+  | 'main_background_pending';
 
 export type HostCreateTaskInput = Omit<
   Parameters<GoalTaskService['createTask']>[1],

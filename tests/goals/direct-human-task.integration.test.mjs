@@ -625,7 +625,7 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
   assert.equal(goalHuman.output.syncedToMain, undefined);
   assert.equal(goalHuman.output.note, undefined);
 
-  // 2. Main user-initiated turn -> no host sync, no extra note.
+  // 2. Main user-initiated turn -> no host sync, no creation receipt, no extra note.
   const mainHuman = await f.tools.invoke(context, {
     name: 'tasks_create',
     callId: 'main-human',
@@ -640,6 +640,13 @@ test('non-Goal-background creations do not trigger host sync; Main background gu
   assert.equal(mainHuman.isError, false);
   assert.equal(mainHuman.output.syncedToMain, undefined);
   assert.equal(mainHuman.output.note, undefined);
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, mainHuman.output.taskId),
+    ),
+    null,
+    'foreground human chat must not persist a dead human-task creation receipt',
+  );
 
   // 3. Main background turn -> no host sync, persists host creation receipt, returns human_task_created + itemRef guidance note.
   const mainBg = await f.tools.invoke(context, {
@@ -1961,9 +1968,9 @@ test('deleteTask while notice delivery is paused after reading pending notice ab
   });
   assert.equal(deleted1.isError, false);
 
-  // Resume delivery: single-tx revision check must abort append and settle to false.
+  // Resume delivery: single-tx revision check must abort append and settle to 'skipped'.
   release1();
-  assert.equal(await deliveryPromise1, false);
+  assert.equal(await deliveryPromise1, 'skipped');
 
   assert.equal(await f.storage.tasks.get(context.scope, taskId1), null);
   assert.equal(
@@ -2032,7 +2039,47 @@ test('deleteTask while notice delivery is paused after reading pending notice ab
 
   const created2 = await createPromise2;
   assert.equal(created2.status, 'created');
-  assert.equal(created2.mainNotice, 'sync_failed');
+  assert.equal(created2.mainNotice, 'skipped');
+
+  // Same race via Agent Tool (tasks_create): skipped delivery must NOT attach goals_notify fallback note.
+  let markPaused2b;
+  const paused2b = new Promise((resolve) => {
+    markPaused2b = resolve;
+  });
+  let release2b;
+  const gate2b = new Promise((resolve) => {
+    release2b = resolve;
+  });
+  f.setBeforeAppendAttempt(async (pausedTaskId) => {
+    markPaused2b(pausedTaskId);
+    await gate2b;
+  });
+  const toolCreatePromise2b = f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'race-tool-2b',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    taskOwner: { goalId: f.goal.goalId },
+    input: {
+      worker: 'human',
+      title: '工具创建后立刻被删的待办B2',
+      description: '验证 skipped 不误报 sync_failed',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  const taskId2b = await paused2b;
+  const deleted2b = await f.storage.tasks.delete(
+    context.scope,
+    { taskId: taskId2b, expectedRevision: 1 },
+    context.principalId,
+  );
+  assert.equal(deleted2b.status, 'deleted');
+  release2b();
+  const toolCreated2b = await toolCreatePromise2b;
+  assert.equal(toolCreated2b.isError, false);
+  assert.equal(toolCreated2b.output.syncedToMain, undefined);
+  assert.equal(toolCreated2b.output.note, undefined);
   assert.equal(
     await f.conversations.findExternalMessage(
       context,
@@ -2099,7 +2146,7 @@ test('deleteTask while notice delivery is paused after reading pending notice ab
     await f.storage.transaction(context, (tx) => tx.get(HUMAN_TASK_NOTICES_COLLECTION, taskId3)),
     null,
   );
-  assert.equal(await f.humanTaskNotices.deliver(context, taskId3), false);
+  assert.equal(await f.humanTaskNotices.deliver(context, taskId3), 'skipped');
   assert.equal(
     (await f.conversations.snapshot(context)).messages.filter(
       (m) => m.conversationId === f.main.conversationId,
@@ -2245,4 +2292,250 @@ test('host createTask orchestration works directly without Agent Tools for Goal 
     ),
     null,
   );
+});
+
+test('non-human task deletes and sidecar-less human task deletes/updates do not bump main stream write generation', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const mainHumanOrigin = {
+    conversationId: f.main.conversationId,
+    runId: 'main-fg-stream-run',
+    trigger: { kind: 'human', messageId: 'm-stream-1' },
+  };
+
+  // Create conversation-owned agent task and foreground human tasks (zero sidecars written).
+  const agentTask = await f.humanTaskNotices.createTask(context, {
+    owner: { conversationId: f.main.conversationId },
+    worker: 'agent',
+    title: '主聊 Agent 待办',
+    description: '删除时不应碰 main 流',
+    dueAt: null,
+    checkAt: null,
+    origin: mainHumanOrigin,
+    operationId: 'stream-agent-1',
+  });
+  assert.equal(agentTask.status, 'created');
+
+  const fgHumanToDelete = await f.humanTaskNotices.createTask(context, {
+    owner: { conversationId: f.main.conversationId },
+    worker: 'human',
+    title: '主聊前台待删待办',
+    description: '前台对话不写创建回执',
+    dueAt: null,
+    checkAt: null,
+    origin: mainHumanOrigin,
+    operationId: 'stream-fg-human-del',
+  });
+  assert.equal(fgHumanToDelete.status, 'created');
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, fgHumanToDelete.task.taskId),
+    ),
+    null,
+  );
+
+  const fgHumanToComplete = await f.humanTaskNotices.createTask(context, {
+    owner: { conversationId: f.main.conversationId },
+    worker: 'human',
+    title: '主聊前台待完成待办',
+    description: '无 pending 通知时不碰 main 流',
+    dueAt: null,
+    checkAt: null,
+    origin: mainHumanOrigin,
+    operationId: 'stream-fg-human-done',
+  });
+  assert.equal(fgHumanToComplete.status, 'created');
+
+  // Open a main-stream transaction that captures the main stream write version via tx.list(),
+  // pause it, run all 3 planning mutations concurrently, then commit a write on main.
+  // Any stray main-stream record.delete would bump main's write generation and cause revision_conflict.
+  let markInTx;
+  const inTx = new Promise((resolve) => {
+    markInTx = resolve;
+  });
+  let releaseTx;
+  const gateTx = new Promise((resolve) => {
+    releaseTx = resolve;
+  });
+
+  const mainTxPromise = f.storage.transaction(context, async (tx) => {
+    await tx.list('main-stream-occ-probe', { limit: 1 });
+    markInTx();
+    await gateTx;
+    await tx.put('main-stream-occ-probe', {
+      id: 'probe-1',
+      expectedRevision: null,
+      value: { ok: true },
+    });
+    return 'committed';
+  });
+
+  await inTx;
+
+  const delAgent = await f.storage.tasks.delete(
+    context.scope,
+    { taskId: agentTask.task.taskId, expectedRevision: 1 },
+    context.principalId,
+  );
+  assert.equal(delAgent.status, 'deleted');
+
+  const delFgHuman = await f.storage.tasks.delete(
+    context.scope,
+    { taskId: fgHumanToDelete.task.taskId, expectedRevision: 1 },
+    context.principalId,
+  );
+  assert.equal(delFgHuman.status, 'deleted');
+
+  const doneFgHuman = await f.storage.tasks.update(
+    context.scope,
+    {
+      taskId: fgHumanToComplete.task.taskId,
+      expectedRevision: 1,
+      patch: { state: 'done' },
+    },
+    context.principalId,
+  );
+  assert.equal(doneFgHuman.status, 'updated');
+
+  releaseTx();
+  assert.equal(await mainTxPromise, 'committed');
+});
+
+test('tasks.update to done, closed, or worker=agent cancels undelivered pending notices while preserving delivered notices', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const goalBgOrigin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'cancel-pending-run',
+    goalSession: true,
+    trigger: { kind: 'event', sourceId: 'evt-cancel-1', summary: 'event' },
+  };
+
+  // Create 3 Goal background human tasks while delivery fails before append (all 3 remain pending).
+  f.setAppendMode('fail-before-append');
+  const makePending = async (callId, title) => {
+    const res = await f.tools.invoke(context, {
+      name: 'tasks_create',
+      callId,
+      runId: goalBgOrigin.runId,
+      origin: goalBgOrigin,
+      input: { worker: 'human', title, description: 'pending', dueAt: null, checkAt: null },
+    });
+    assert.equal(res.isError, false);
+    assert.equal(res.output.syncedToMain, undefined);
+    return res.output.taskId;
+  };
+  const doneTaskId = await makePending('cancel-done', '未送达前就完成的待办');
+  const closedTaskId = await makePending('cancel-closed', '未送达前就关闭的待办');
+  const agentTaskId = await makePending('cancel-agent', '未送达前改派给Agent的待办');
+
+  // Transition each task before delivery occurs.
+  for (const [taskId, patch] of [
+    [doneTaskId, { state: 'done' }],
+    [closedTaskId, { state: 'closed' }],
+    [agentTaskId, { worker: 'agent' }],
+  ]) {
+    const updated = await f.storage.tasks.update(
+      context.scope,
+      { taskId, expectedRevision: 1, patch },
+      context.principalId,
+    );
+    assert.equal(updated.status, 'updated');
+    assert.equal(
+      await f.storage.transaction(context, (tx) => tx.get(HUMAN_TASK_NOTICES_COLLECTION, taskId)),
+      null,
+    );
+    assert.equal(
+      await f.storage.transaction(context, (tx) =>
+        tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId),
+      ),
+      null,
+    );
+  }
+
+  // Re-enable delivery: resume() and direct deliver() must skip cleanly with 0 stale Main messages.
+  f.setAppendMode('normal');
+  await f.humanTaskNotices.resume(context);
+  for (const taskId of [doneTaskId, closedTaskId, agentTaskId]) {
+    assert.equal(await f.humanTaskNotices.deliver(context, taskId), 'skipped');
+  }
+  assert.equal(
+    (await f.conversations.snapshot(context)).messages.filter(
+      (m) => m.conversationId === f.main.conversationId,
+    ).length,
+    0,
+  );
+
+  // Orphan pending marker without a notice row is cleaned up on deliver() for the owning principal only.
+  await f.storage.transaction(context, async (tx) => {
+    await tx.put(HUMAN_TASK_NOTICES_PENDING_COLLECTION, {
+      id: 'orphan-own',
+      expectedRevision: null,
+      value: {
+        taskId: 'orphan-own',
+        principalId: context.principalId,
+        createdAt: new Date().toISOString(),
+      },
+    });
+    await tx.put(HUMAN_TASK_NOTICES_PENDING_COLLECTION, {
+      id: 'orphan-other',
+      expectedRevision: null,
+      value: { taskId: 'orphan-other', principalId: 'bob', createdAt: new Date().toISOString() },
+    });
+  });
+  assert.equal(await f.humanTaskNotices.deliver(context, 'orphan-own'), 'skipped');
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, 'orphan-own'),
+    ),
+    null,
+  );
+  assert.equal(await f.humanTaskNotices.deliver(context, 'orphan-other'), 'skipped');
+  assert.ok(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, 'orphan-other'),
+    ),
+  );
+
+  // Already-delivered notices must NOT be deleted when task later becomes done or worker=agent (replay preserved).
+  const deliveredInput = {
+    worker: 'human',
+    title: '已送达后再完成的待办',
+    description: '回执保留',
+    dueAt: null,
+    checkAt: null,
+  };
+  const delivered = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'delivered-then-done',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: deliveredInput,
+  });
+  assert.equal(delivered.isError, false);
+  assert.equal(delivered.output.syncedToMain, true);
+  const deliveredTaskId = delivered.output.taskId;
+
+  const markDone = await f.storage.tasks.update(
+    context.scope,
+    { taskId: deliveredTaskId, expectedRevision: 1, patch: { state: 'done' } },
+    context.principalId,
+  );
+  assert.equal(markDone.status, 'updated');
+  const preservedNotice = await f.storage.transaction(context, (tx) =>
+    tx.get(HUMAN_TASK_NOTICES_COLLECTION, deliveredTaskId),
+  );
+  assert.equal(preservedNotice?.value.status, 'delivered');
+
+  const callsBeforeReplay = f.getAppendCalls();
+  assert.equal(await f.humanTaskNotices.deliver(context, deliveredTaskId), 'delivered');
+  const replayed = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'delivered-then-done',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: deliveredInput,
+  });
+  assert.equal(replayed.isError, false);
+  assert.equal(replayed.output.taskId, deliveredTaskId);
+  assert.equal(replayed.output.syncedToMain, true);
+  assert.equal(f.getAppendCalls(), callsBeforeReplay);
 });

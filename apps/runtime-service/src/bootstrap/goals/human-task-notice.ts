@@ -87,7 +87,13 @@ export const HUMAN_TASK_NOTICE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 const HUMAN_TASK_NOTICE_PRUNE_MAX_PAGES = 50;
 const DELIVER_CONFLICT_MAX_ATTEMPTS = 3;
 
-export type HumanTaskMainNoticeStatus = 'synced' | 'sync_failed' | 'main_background_pending';
+export type HumanTaskNoticeDeliveryResult = 'delivered' | 'skipped';
+
+export type HumanTaskMainNoticeStatus =
+  | 'synced'
+  | 'skipped'
+  | 'sync_failed'
+  | 'main_background_pending';
 
 export type HostTaskCreationInput = Omit<
   Parameters<GoalTaskService['createTask']>[1],
@@ -126,7 +132,7 @@ export function createHumanTaskNoticeSync(options: {
   const retentionMs = options.retentionMs ?? HUMAN_TASK_NOTICE_RETENTION_MS;
   const resolveConversations = () =>
     typeof options.conversations === 'function' ? options.conversations() : options.conversations;
-  const inFlight = new Map<string, Promise<boolean>>();
+  const inFlight = new Map<string, Promise<HumanTaskNoticeDeliveryResult>>();
 
   async function prepare(
     context: RequestContext,
@@ -150,20 +156,33 @@ export function createHumanTaskNoticeSync(options: {
     };
   }
 
-  async function deliverOnce(context: RequestContext, taskId: string): Promise<boolean> {
+  async function deliverOnce(
+    context: RequestContext,
+    taskId: string,
+  ): Promise<HumanTaskNoticeDeliveryResult> {
     for (let attempt = 0; attempt < DELIVER_CONFLICT_MAX_ATTEMPTS; attempt++) {
-      let alreadyDelivered = false;
+      let outcome: HumanTaskNoticeDeliveryResult = 'skipped';
       let preparedRow: StoredRecord<HumanTaskNoticeRecord> | null = null;
       try {
         const message = await resolveConversations().appendExternalMessageIf(context, {
           async prepare(tx) {
             const row = await tx.get<HumanTaskNoticeRecord>(HUMAN_TASK_NOTICES_COLLECTION, taskId);
-            if (!row || row.value.principalId !== context.principalId) return null;
+            if (!row) {
+              const pending = await tx.get<PendingHumanTaskNoticeMarker>(
+                HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+                taskId,
+              );
+              if (pending && pending.value.principalId === context.principalId) {
+                await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
+              }
+              return null;
+            }
+            if (row.value.principalId !== context.principalId) return null;
             if (row.value.status === 'delivered') {
               if (await tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId)) {
                 await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
               }
-              alreadyDelivered = true;
+              outcome = 'delivered';
               return null;
             }
             preparedRow = row;
@@ -191,7 +210,7 @@ export function createHumanTaskNoticeSync(options: {
             await tx.delete(HUMAN_TASK_NOTICES_PENDING_COLLECTION, taskId);
           },
         });
-        return message !== null || alreadyDelivered;
+        return message !== null ? 'delivered' : outcome;
       } catch (error) {
         if (
           error instanceof ApplicationError &&
@@ -204,10 +223,13 @@ export function createHumanTaskNoticeSync(options: {
         throw error;
       }
     }
-    return false;
+    throw new ApplicationError('conflict', 'revision_conflict');
   }
 
-  function deliver(context: RequestContext, taskId: string): Promise<boolean> {
+  function deliver(
+    context: RequestContext,
+    taskId: string,
+  ): Promise<HumanTaskNoticeDeliveryResult> {
     const key = `${dataScopeKey(context.scope)}:${context.principalId}:${taskId}`;
     const existing = inFlight.get(key);
     if (existing) return existing;
@@ -230,10 +252,14 @@ export function createHumanTaskNoticeSync(options: {
       origin?.goalSession === true &&
       origin.trigger?.kind !== 'human';
     const shouldPersistMainCreationReceipt =
-      isHumanTask && !userTaskAction && Boolean(origin) && origin?.goalSession !== true;
+      isHumanTask &&
+      !userTaskAction &&
+      Boolean(origin) &&
+      origin?.goalSession !== true &&
+      origin?.trigger?.kind !== 'human';
 
     let pendingNotice: PendingHumanTaskNoticeInput | undefined;
-    let syncFailed = false;
+    let prepareFailed = false;
     if (shouldSyncToMain) {
       let resolvedDueAt: string | null = null;
       if (taskFields.dueAt) {
@@ -254,7 +280,7 @@ export function createHumanTaskNoticeSync(options: {
           owner: taskFields.owner,
         });
       } catch (error) {
-        syncFailed = true;
+        prepareFailed = true;
         options.onError?.(error);
       }
     }
@@ -274,13 +300,12 @@ export function createHumanTaskNoticeSync(options: {
     });
     if (created.status !== 'created') return created;
 
-    let syncedToMain = false;
+    let deliveryOutcome: HumanTaskNoticeDeliveryResult | 'failed' | undefined;
     if (shouldSyncToMain) {
       try {
-        syncedToMain = await deliver(context, created.task.taskId);
-        syncFailed = !syncedToMain;
+        deliveryOutcome = await deliver(context, created.task.taskId);
       } catch (error) {
-        syncFailed = true;
+        deliveryOutcome = 'failed';
         options.onError?.(error);
       }
     }
@@ -289,13 +314,15 @@ export function createHumanTaskNoticeSync(options: {
       Boolean(origin) && origin?.goalSession !== true && origin?.trigger?.kind !== 'human';
     const mainNotice: HumanTaskMainNoticeStatus | undefined =
       created.task.worker === 'human' && !userTaskAction
-        ? syncedToMain
+        ? deliveryOutcome === 'delivered'
           ? 'synced'
-          : syncFailed
+          : deliveryOutcome === 'failed' || (prepareFailed && deliveryOutcome === 'skipped')
             ? 'sync_failed'
-            : isMainBackground
-              ? 'main_background_pending'
-              : undefined
+            : deliveryOutcome === 'skipped'
+              ? 'skipped'
+              : isMainBackground
+                ? 'main_background_pending'
+                : undefined
         : undefined;
 
     return {
