@@ -1,6 +1,5 @@
 #!/usr/bin/env node
 import { randomBytes } from 'node:crypto';
-import { lookup as dnsLookup } from 'node:dns/promises';
 import { lstat, mkdir, readFile, realpath, rename, unlink, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import path from 'node:path';
@@ -14,17 +13,6 @@ const MAX_BATCH_URLS = 12;
 const DEFAULT_CONCURRENCY = 5;
 const DEFAULT_MAX_CHARS = 3200;
 const MAX_IMAGES_PER_ARTICLE = 5;
-
-const BLOCKED_LOCAL_SUFFIXES = [
-  '.localhost',
-  '.local',
-  '.internal',
-  '.lan',
-  '.home.arpa',
-  '.corp',
-  '.intranet',
-  '.localdomain',
-];
 
 const SENSITIVE_QUERY_KEYS = new Set([
   'token',
@@ -62,7 +50,7 @@ const ANTI_BOT_RE =
 const SKIP_PRIMARY_LINK_RE =
   /(?:twitter\.com\/intent|x\.com\/intent|facebook\.com\/sharer|linkedin\.com\/share|service\.weibo\.com|t\.me\/share|reddit\.com\/submit|mailto:|javascript:|#)/i;
 
-const HELP_TEXT = `fetch-article.mjs — Concurrently fetch primary articles, extract clean text & ranked image URLs (zero-dep, T2-lock & anti-SSRF)
+const HELP_TEXT = `fetch-article.mjs — Concurrently fetch primary articles, extract clean text & ranked image URLs (zero-dep, T2-lock & HTTPS URL guard)
 
 Usage:
   node fetch-article.mjs --url <https://...> [--url <https://...> ...] [options]
@@ -79,7 +67,7 @@ Flags:
 Features & Guardrails:
   - Smart AIHOT resolution: aihot.news/items/* automatically resolves outbound primary article link (falls back gracefully).
   - Extracts clean text (preserving tables/numbers/lists) + up to 5 ranked real HTTPS image candidates per article.
-  - Flags JS-shell/403/Cloudflare pages with needsBrowser:true without failing the batch; enforces T2 lock & VPN-safe anti-SSRF.
+  - Flags JS-shell/403/Cloudflare pages with needsBrowser:true without failing the batch; enforces T2 lock & HTTPS URL safety.
 
 Example:
   node fetch-article.mjs --url "https://aihot.news/items/abc" --url "https://openai.com/index/foo" --issue-id 2026-12-23 --dir . --save-dir note/drafts/2026-12-23/articles
@@ -93,89 +81,41 @@ export class FetchArticleError extends Error {
   }
 }
 
-function isBlockedLocalHostname(hostname) {
-  const h = hostname.toLowerCase().replace(/\.+$/, '');
-  if (!h || h === 'localhost' || !h.includes('.')) return true;
-  return BLOCKED_LOCAL_SUFFIXES.some((suffix) => h.endsWith(suffix));
-}
-
-function isVpnTunFakeIpv4(ip) {
-  if (typeof ip !== 'string') return false;
-  const trimmed = ip.trim().replace(/^\[|\]$/g, '');
-  if (!net.isIPv4(trimmed)) return false;
-  const [a, b] = trimmed.split('.').map(Number);
-  if (a === 10) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  return false;
-}
-
-function isPrivateIpv4(ip) {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return true;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b] = nums;
-  if (a === 0) return true;
-  if (a === 10) return true;
-  if (a === 100 && b >= 64 && b <= 127) return true;
-  if (a === 127) return true;
-  if (a === 169 && b === 254) return true;
-  if (a === 172 && b >= 16 && b <= 31) return true;
-  if (a === 192 && b === 168) return true;
-  if (a === 192 && b === 0 && nums[2] === 0) return true;
-  if (a === 192 && b === 0 && nums[2] === 2) return true;
-  if (a === 198 && (b === 18 || b === 19)) return true;
-  if (a >= 224) return true;
-  return false;
-}
-
-function parseIpv6Groups(rawIp) {
-  const ip = rawIp.split('%')[0].toLowerCase();
-  let normalized = ip;
-  const lastColon = ip.lastIndexOf(':');
-  if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
-    const v4 = ip.slice(lastColon + 1);
-    if (!net.isIPv4(v4)) return null;
-    const octets = v4.split('.').map(Number);
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    normalized = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
-  }
-  const halves = normalized.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
-  const full = [...left, ...Array(missing).fill('0'), ...right];
-  if (full.length !== 8) return null;
-  const groups = full.map((part) =>
-    /^[0-9a-f]{1,4}$/.test(part) ? Number.parseInt(part, 16) : -1,
-  );
-  if (groups.some((g) => g < 0 || g > 0xffff)) return null;
-  return groups;
-}
-
-export function isPrivateIp(ip) {
-  if (typeof ip !== 'string' || !ip.trim()) return true;
-  const trimmed = ip.trim().replace(/^\[|\]$/g, '');
-  if (net.isIPv4(trimmed)) return isPrivateIpv4(trimmed);
-  if (net.isIPv6(trimmed)) {
-    const g = parseIpv6Groups(trimmed);
-    if (!g) return true;
-    const allZeroPrefix6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
-    if (allZeroPrefix6 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
-    if (allZeroPrefix6 && g[5] === 0xffff) return true;
-    if (allZeroPrefix6 && g[5] === 0) return true;
-    if ((g[0] & 0xfe00) === 0xfc00) return true;
-    if ((g[0] & 0xffc0) === 0xfe80) return true;
-    if ((g[0] & 0xffc0) === 0xfec0) return true;
-    if ((g[0] & 0xff00) === 0xff00) return true;
-    if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+function isBlockedLocalIpv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return false;
   }
-  return true;
+  const [a, b] = parts;
+  return a === 127 || ip === '0.0.0.0' || (a === 169 && b === 254);
+}
+
+export function isBlockedLocalHost(rawHost) {
+  if (typeof rawHost !== 'string') return true;
+  const bare = rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!bare) return true;
+  if (bare === 'localhost' || bare.endsWith('.localhost')) return true;
+  if (net.isIPv4(bare)) return isBlockedLocalIpv4(bare);
+  if (net.isIPv6(bare)) {
+    const ip = bare.split('%')[0];
+    if (ip === '::' || ip === '::1' || /^0+(?::0+){7}$/.test(ip) || /^0+(?::0+){6}:0*1$/.test(ip)) {
+      return true;
+    }
+    const mappedDot = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+    if (mappedDot && net.isIPv4(mappedDot[1])) return isBlockedLocalIpv4(mappedDot[1]);
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isBlockedLocalIpv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    return false;
+  }
+  return false;
 }
 
 export function validateArticleUrl(rawUrl, { checkSensitiveParams = true } = {}) {
@@ -201,13 +141,11 @@ export function validateArticleUrl(rawUrl, { checkSensitiveParams = true } = {})
   if (!host) {
     throw new FetchArticleError('ERR_UNSAFE_URL', 'URL must include a hostname.');
   }
-  const bareHost = host.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (net.isIP(bareHost)) {
-    if (isPrivateIp(bareHost)) {
-      throw new FetchArticleError('ERR_SSRF_BLOCKED', `Blocked private IP literal "${bareHost}".`);
-    }
-  } else if (isBlockedLocalHostname(bareHost)) {
-    throw new FetchArticleError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${host}".`);
+  if (isBlockedLocalHost(host)) {
+    throw new FetchArticleError(
+      'ERR_SSRF_BLOCKED',
+      `Blocked local/loopback/metadata host "${host}".`,
+    );
   }
   if (checkSensitiveParams) {
     for (const rawKey of url.searchParams.keys()) {
@@ -353,63 +291,12 @@ async function atomicWriteBytes(outPath, buf) {
   }
 }
 
-async function assertHostResolvesPublic(parsedUrl, lookupImpl) {
-  const bare = parsedUrl.hostname
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-  if (net.isIP(bare)) {
-    if (isPrivateIp(bare)) {
-      throw new FetchArticleError('ERR_SSRF_BLOCKED', `Blocked private IP "${bare}".`);
-    }
-    return;
-  }
-  if (isBlockedLocalHostname(bare)) {
-    throw new FetchArticleError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${bare}".`);
-  }
-  const allowVpnTunFakeIp = parsedUrl.protocol === 'https:';
-  let records;
-  try {
-    records = await lookupImpl(bare, { all: true });
-  } catch (err) {
-    throw new FetchArticleError(
-      'ERR_DNS_FAILED',
-      `DNS lookup failed for "${bare}": ${err?.message ?? String(err)}`,
-    );
-  }
-  if (!Array.isArray(records) || records.length === 0) {
-    throw new FetchArticleError(
-      'ERR_DNS_FAILED',
-      `DNS lookup returned no addresses for "${bare}".`,
-    );
-  }
-  for (const rec of records) {
-    const addr = typeof rec === 'string' ? rec : rec?.address;
-    if (!addr) {
-      throw new FetchArticleError(
-        'ERR_SSRF_BLOCKED',
-        `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
-      );
-    }
-    if (isPrivateIp(addr)) {
-      if (allowVpnTunFakeIp && isVpnTunFakeIpv4(addr)) {
-        continue;
-      }
-      throw new FetchArticleError(
-        'ERR_SSRF_BLOCKED',
-        `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
-      );
-    }
-  }
-}
-
-async function downloadPageWithRedirects(initialUrl, lookupImpl, fetchImpl, timeoutMs) {
+async function downloadPageWithRedirects(initialUrl, fetchImpl, timeoutMs) {
   const signal = AbortSignal.timeout(timeoutMs);
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
     const parsed = validateArticleUrl(currentUrl);
-    await assertHostResolvesPublic(parsed, lookupImpl);
 
     let res;
     try {
@@ -1022,9 +909,9 @@ async function runWithConcurrency(items, concurrency, fn) {
 }
 
 async function fetchSingleArticleInternal(url, index, ctx) {
-  const { maxChars, timeoutMs, lookup, fetchImpl, saveDirInfo } = ctx;
+  const { maxChars, timeoutMs, fetchImpl, saveDirInfo } = ctx;
   try {
-    const page = await downloadPageWithRedirects(url, lookup, fetchImpl, timeoutMs);
+    const page = await downloadPageWithRedirects(url, fetchImpl, timeoutMs);
 
     if (!page.ok) {
       const needsBrowser =
@@ -1062,12 +949,7 @@ async function fetchSingleArticleInternal(url, index, ctx) {
       if (outbound) {
         primaryUrl = outbound;
         try {
-          const primaryPage = await downloadPageWithRedirects(
-            outbound,
-            lookup,
-            fetchImpl,
-            timeoutMs,
-          );
+          const primaryPage = await downloadPageWithRedirects(outbound, fetchImpl, timeoutMs);
           if (primaryPage.ok) {
             const pIsPlain =
               primaryPage.contentType.includes('text/markdown') ||
@@ -1163,7 +1045,6 @@ export async function fetchArticlesBatch(options) {
     maxChars = DEFAULT_MAX_CHARS,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     concurrency = DEFAULT_CONCURRENCY,
-    lookup = dnsLookup,
     fetchImpl = globalThis.fetch,
   } = options;
 
@@ -1182,7 +1063,7 @@ export async function fetchArticlesBatch(options) {
 
   const goalDir = path.resolve(dir);
 
-  // 1. T2 lock check ONCE up front before any network/DNS call
+  // 1. T2 lock check ONCE up front before any HTTP call
   await assertExternalAllowedForIssue(goalDir, issueId);
 
   // 2. Validate optional output paths up front
@@ -1194,7 +1075,6 @@ export async function fetchArticlesBatch(options) {
     fetchSingleArticleInternal(u, idx, {
       maxChars,
       timeoutMs,
-      lookup,
       fetchImpl,
       saveDirInfo,
     }),

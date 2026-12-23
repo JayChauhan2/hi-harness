@@ -10,15 +10,13 @@ import {
   extractArticleFromHtml,
   extractImagesFromHtml,
   fetchArticlesBatch,
-  isPrivateIp,
+  isBlockedLocalHost,
   validateArticleUrl,
 } from '../builtin/hh-horizon/scripts/fetch-article.mjs';
 
 const fetchArticleScript = fileURLToPath(
   new URL('../builtin/hh-horizon/scripts/fetch-article.mjs', import.meta.url),
 );
-
-const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
 
 function makeResponse(
   body,
@@ -28,7 +26,7 @@ function makeResponse(
   return new Response(body, { status, headers });
 }
 
-test('fetch-article supports --help / -h cleanly and validates SSRF/VPN URLs identically to fetch-feed', () => {
+test('fetch-article supports --help / -h cleanly and enforces simplified HTTPS & loopback/metadata URL safety', () => {
   const help = execFileSync(process.execPath, [fetchArticleScript, '--help'], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -49,37 +47,45 @@ test('fetch-article supports --help / -h cleanly and validates SSRF/VPN URLs ide
     assert.ok(help.includes(needle), `fetch-article --help missing "${needle}"`);
   }
 
-  for (const ip of [
+  for (const blocked of [
+    'localhost',
+    'sub.localhost',
     '127.0.0.1',
+    '127.10.0.1',
+    '0.0.0.0',
+    '169.254.169.254',
+    '169.254.1.2',
+    '::1',
+    '::',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+  ]) {
+    assert.equal(isBlockedLocalHost(blocked), true, `Expected ${blocked} blocked`);
+  }
+  for (const allowed of [
+    'openai.com',
+    '93.184.216.34',
     '10.35.26.3',
-    '198.18.0.1',
-    '100.64.0.1',
     '172.16.0.1',
     '192.168.1.1',
-    '169.254.169.254',
-    '::1',
+    '198.18.0.1',
+    '100.64.0.1',
     'fc00::1',
-    'fe80::1',
   ]) {
-    assert.equal(isPrivateIp(ip), true, `Expected ${ip} private`);
+    assert.equal(isBlockedLocalHost(allowed), false, `Expected ${allowed} allowed`);
   }
-  assert.equal(isPrivateIp('93.184.216.34'), false);
 
-  for (const ssrfUrl of [
-    'https://10.35.26.3/article',
-    'https://198.18.0.1/article',
-    'https://100.64.0.1/article',
-    'https://127.0.0.1/article',
-    'https://192.168.1.1/article',
-    'https://169.254.169.254/latest/meta-data',
+  for (const blockedUrl of [
     'https://localhost/article',
-    'https://intranet/article',
-    'https://foo.local/article',
-    'https://foo.internal/article',
-    'https://foo.corp/article',
-    'https://foo.lan/article',
+    'https://dev.localhost/article',
+    'https://127.0.0.1/article',
+    'https://0.0.0.0/article',
+    'https://169.254.169.254/latest/meta-data',
+    'https://[::1]/article',
+    'https://[::]/article',
+    'https://[::ffff:127.0.0.1]/article',
   ]) {
-    assert.throws(() => validateArticleUrl(ssrfUrl), { code: 'ERR_SSRF_BLOCKED' });
+    assert.throws(() => validateArticleUrl(blockedUrl), { code: 'ERR_SSRF_BLOCKED' });
   }
   for (const unsafeUrl of [
     'http://example.com/a',
@@ -88,6 +94,7 @@ test('fetch-article supports --help / -h cleanly and validates SSRF/VPN URLs ide
   ]) {
     assert.throws(() => validateArticleUrl(unsafeUrl), { code: 'ERR_UNSAFE_URL' });
   }
+  assert.equal(validateArticleUrl('https://openai.com/index/post').hostname, 'openai.com');
 });
 
 test('extractArticleFromHtml and extractImagesFromHtml preserve tables, captions, and comma-containing srcset while filtering junk', () => {
@@ -171,7 +178,7 @@ test('extractArticleFromHtml and extractImagesFromHtml preserve tables, captions
   );
 });
 
-test('fetchArticlesBatch enforces T2 lock, VPN Fake-IP SSRF parity, AIHOT resolution/fallback, JS-shell detection, and --save-dir/--out', async (t) => {
+test('fetchArticlesBatch enforces T2 lock, redirect URL safety, AIHOT resolution/fallback, JS-shell detection, and --save-dir/--out', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-article-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
@@ -181,7 +188,7 @@ test('fetchArticlesBatch enforces T2 lock, VPN Fake-IP SSRF parity, AIHOT resolu
       3,
     );
 
-  // 1) Batch with: AIHOT resolving to primary + AIHOT fallback on primary 403 + thin JS shell + VPN Fake-IP DNS allowed
+  // 1) Batch with: AIHOT resolving to primary + AIHOT fallback on primary 403 + thin JS shell + Cloudflare 403
   const res = await fetchArticlesBatch({
     urls: [
       'https://aihot.news/items/ok-item',
@@ -194,7 +201,6 @@ test('fetchArticlesBatch enforces T2 lock, VPN Fake-IP SSRF parity, AIHOT resolu
     saveDir: 'note/drafts/2026-12-23/articles',
     out: 'note/drafts/2026-12-23/articles-manifest.json',
     maxChars: 1200,
-    lookup: async () => [{ address: '10.35.26.3', family: 4 }],
     fetchImpl: async (reqUrl) => {
       if (reqUrl === 'https://aihot.news/items/ok-item') {
         return makeResponse(
@@ -261,29 +267,30 @@ test('fetchArticlesBatch enforces T2 lock, VPN Fake-IP SSRF parity, AIHOT resolu
   assert.equal(manifest.articles[3].ok, false);
   assert.equal(manifest.articles[3].needsBrowser, true);
 
-  // 2) Loopback / LAN / metadata / ULA DNS still strictly blocked
-  for (const blockedIp of [
-    '127.0.0.1',
-    '169.254.169.254',
-    '192.168.1.5',
-    '172.16.0.4',
-    '::1',
-    'fc00::1',
+  // 2) Redirect hops to loopback / metadata / non-HTTPS are strictly blocked before fetching
+  for (const [location, expectedCode] of [
+    ['https://localhost/secret', 'ERR_SSRF_BLOCKED'],
+    ['https://127.0.0.1/secret', 'ERR_SSRF_BLOCKED'],
+    ['https://[::1]/secret', 'ERR_SSRF_BLOCKED'],
+    ['https://169.254.169.254/latest/meta-data', 'ERR_SSRF_BLOCKED'],
+    ['http://example.org/insecure', 'ERR_UNSAFE_URL'],
   ]) {
     const blocked = await fetchArticlesBatch({
-      urls: ['https://evil.example.org/a'],
+      urls: ['https://public.example.org/start'],
       dir,
       issueId: '2026-12-23',
-      lookup: async () => [{ address: blockedIp, family: blockedIp.includes(':') ? 6 : 4 }],
-      fetchImpl: async () => {
-        throw new Error('must not fetch');
+      fetchImpl: async (reqUrl) => {
+        if (reqUrl.includes('public.example.org')) {
+          return new Response(null, { status: 302, headers: { location } });
+        }
+        throw new Error(`must not fetch blocked redirect ${location}`);
       },
     });
     assert.equal(blocked.ok, false);
-    assert.equal(blocked.articles[0].error.code, 'ERR_SSRF_BLOCKED');
+    assert.equal(blocked.articles[0].error.code, expectedCode);
   }
 
-  // 3) T2 internalStart lock blocks BEFORE any DNS or HTTP call
+  // 3) T2 internalStart lock blocks BEFORE any HTTP call
   await writeFile(
     join(dir, 'note', 'editions.jsonl'),
     `${JSON.stringify({
@@ -295,19 +302,18 @@ test('fetchArticlesBatch enforces T2 lock, VPN Fake-IP SSRF parity, AIHOT resolu
     })}\n`,
     'utf8',
   );
-  let dnsCalled = false;
+  let fetchCalled = false;
   await assert.rejects(
     fetchArticlesBatch({
       urls: ['https://example.org/post'],
       dir,
       issueId: '2026-12-23',
-      lookup: async () => {
-        dnsCalled = true;
-        return publicLookup();
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return makeResponse('<html></html>');
       },
-      fetchImpl: async () => makeResponse('<html></html>'),
     }),
     { code: 'ERR_EXTERNAL_LOCKED_AFTER_T2' },
   );
-  assert.equal(dnsCalled, false);
+  assert.equal(fetchCalled, false);
 });

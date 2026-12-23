@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import {
   fetchFeed,
   fetchFeedBatch,
-  isPrivateIp,
+  isBlockedLocalHost,
   parseFeedContent,
   validateFeedUrl,
 } from '../builtin/hh-horizon/scripts/fetch-feed.mjs';
@@ -19,8 +19,6 @@ const fetchArticleScript = join(scriptsDir, 'fetch-article.mjs');
 const ledgerScript = join(scriptsDir, 'ledger.mjs');
 const fetchImageScript = join(scriptsDir, 'fetch-image.mjs');
 const renderHtmlScript = join(scriptsDir, 'render-html.mjs');
-
-const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
 
 function makeResponse(body, status = 200, headers = {}) {
   return new Response(body, { status, headers });
@@ -123,62 +121,60 @@ test('all 5 hh-horizon scripts support --help / -h cleanly with exit code 0 and 
   }
 });
 
-test('validateFeedUrl and isPrivateIp block non-HTTPS, credentials, signed params, and SSRF IPs', () => {
-  for (const ip of [
+test('validateFeedUrl and isBlockedLocalHost enforce https, no credentials, and literal loopback/metadata blocks without proxy-IP false positives', () => {
+  for (const blocked of [
+    'localhost',
+    'api.localhost',
     '127.0.0.1',
-    '10.0.0.2',
+    '127.255.0.1',
+    '0.0.0.0',
+    '169.254.169.254',
+    '169.254.0.1',
+    '::1',
+    '::',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+  ]) {
+    assert.equal(isBlockedLocalHost(blocked), true, `Expected blocked local host ${blocked}`);
+  }
+  for (const allowed of [
+    'openai.com',
+    'hnrss.org',
+    '93.184.216.34',
+    '10.35.26.3',
     '172.16.0.1',
     '192.168.1.1',
-    '169.254.169.254',
-    '::1',
+    '198.18.0.1',
+    '100.64.0.1',
     'fc00::1',
-    'fe80::1',
-    '::ffff:127.0.0.1',
   ]) {
-    assert.equal(isPrivateIp(ip), true, `Expected private IP ${ip}`);
+    assert.equal(isBlockedLocalHost(allowed), false, `Expected non-local host ${allowed}`);
   }
-  assert.equal(isPrivateIp('93.184.216.34'), false);
 
-  for (const badUrl of [
+  for (const unsafeUrl of [
     'http://hnrss.org/frontpage',
     'file:///etc/passwd',
     'https://user:pass@example.com/feed.xml',
     'https://example.com/feed.xml?token=abc',
     'https://example.com/feed.xml?X-Amz-Signature=deadbeef',
     'https://example.com/feed.xml?custom_secret=1',
-    'https://localhost/feed.xml',
-    'https://intranet/feed.xml',
-    'https://foo.localhost/feed.xml',
-    'https://foo.local/feed.xml',
-    'https://foo.internal/feed.xml',
-    'https://foo.lan/feed.xml',
-    'https://foo.home.arpa/feed.xml',
-    'https://foo.corp/feed.xml',
-    'https://foo.intranet/feed.xml',
-    'https://foo.localdomain/feed.xml',
-    'https://127.0.0.1/feed.xml',
-    'https://10.35.26.3/feed.xml',
-    'https://198.18.0.1/feed.xml',
-    'https://100.64.0.1/feed.xml',
-    'https://192.168.1.1/feed.xml',
-    'https://169.254.169.254/feed.xml',
-    'https://[::1]/feed.xml',
   ]) {
-    assert.throws(() => validateFeedUrl(badUrl), `Expected rejection for ${badUrl}`);
+    assert.throws(() => validateFeedUrl(unsafeUrl), { code: 'ERR_UNSAFE_URL' });
   }
-  for (const ssrfUrl of [
-    'https://10.35.26.3/feed.xml',
-    'https://198.18.0.1/feed.xml',
-    'https://100.64.0.1/feed.xml',
-    'https://127.0.0.1/feed.xml',
-    'https://192.168.1.1/feed.xml',
-    'https://169.254.169.254/feed.xml',
+  for (const blockedUrl of [
     'https://localhost/feed.xml',
-    'https://foo.internal/feed.xml',
-    'https://foo.local/feed.xml',
-    'https://intranet/feed.xml',
+    'https://foo.localhost/feed.xml',
+    'https://127.0.0.1/feed.xml',
+    'https://127.0.1.1/feed.xml',
+    'https://0.0.0.0/feed.xml',
+    'https://169.254.169.254/latest/meta-data',
+    'https://169.254.10.2/feed.xml',
+    'https://[::1]/feed.xml',
+    'https://[::]/feed.xml',
+    'https://[::ffff:127.0.0.1]/feed.xml',
+    'https://[::ffff:169.254.169.254]/feed.xml',
   ]) {
-    assert.throws(() => validateFeedUrl(ssrfUrl), { code: 'ERR_SSRF_BLOCKED' });
+    assert.throws(() => validateFeedUrl(blockedUrl), { code: 'ERR_SSRF_BLOCKED' });
   }
 
   const ok = validateFeedUrl('https://hnrss.org/frontpage?count=20');
@@ -346,7 +342,6 @@ test('fetchFeed normalizes Hugging Face Daily Papers sorted by upvotes descendin
     limit: 2,
     sinceHours: 24,
     now: '2026-12-23T08:00:00Z',
-    lookup: publicLookup,
     fetchImpl: async () => makeResponse(rawHfPayload, 200, { 'content-type': 'application/json' }),
   });
 
@@ -381,7 +376,7 @@ test('fetchFeed normalizes Hugging Face Daily Papers sorted by upvotes descendin
   assert.equal(parsedAll.items[3].upvotes, 12);
 });
 
-test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --limit, and --since-hours', async (t) => {
+test('fetchFeed enforces T2 lock, redirect URL guards, --save-raw safety, --limit, and --since-hours', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-feed-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
@@ -402,7 +397,6 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
     limit: 5,
     sinceHours: 24,
     now: '2026-12-23T08:00:00Z',
-    lookup: publicLookup,
     fetchImpl: async () => makeResponse(sampleRss, 200, { 'content-type': 'application/rss+xml' }),
   });
   assert.equal(res.ok, true);
@@ -431,79 +425,38 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
         dir,
         issueId: '2026-12-23',
         saveRaw: badSave,
-        lookup: publicLookup,
         fetchImpl: async () => makeResponse(sampleRss),
       }),
       { code: 'ERR_INVALID_OUTPUT_PATH' },
     );
   }
 
-  // 3) SSRF private DNS & redirect-to-private-IP still blocked (loopback, metadata, LAN, ULA)
-  for (const blockedDnsIp of [
-    '127.0.0.1',
-    '169.254.169.254',
-    '192.168.1.10',
-    '172.16.0.5',
-    '::1',
-    'fc00::1',
-    'fe80::1',
+  // 3) Redirect to local/loopback/metadata or non-HTTPS/credential target is blocked before fetching
+  for (const [location, expectedCode] of [
+    ['https://localhost/rss.xml', 'ERR_SSRF_BLOCKED'],
+    ['https://127.0.0.1/rss.xml', 'ERR_SSRF_BLOCKED'],
+    ['https://[::1]/rss.xml', 'ERR_SSRF_BLOCKED'],
+    ['https://169.254.169.254/latest/meta-data', 'ERR_SSRF_BLOCKED'],
+    ['http://feeds.example.org/rss.xml', 'ERR_UNSAFE_URL'],
+    ['https://user:pass@feeds.example.org/rss.xml', 'ERR_UNSAFE_URL'],
   ]) {
     await assert.rejects(
       fetchFeed({
-        url: 'https://evil.example.org/rss.xml',
+        url: 'https://public.example.org/rss.xml',
         dir,
         issueId: '2026-12-23',
-        lookup: async () => [{ address: blockedDnsIp, family: blockedDnsIp.includes(':') ? 6 : 4 }],
-        fetchImpl: async () => {
-          throw new Error('must not fetch');
+        fetchImpl: async (reqUrl) => {
+          if (reqUrl.includes('public.example.org')) {
+            return new Response(null, { status: 302, headers: { location } });
+          }
+          throw new Error(`must not fetch blocked redirect hop ${location}`);
         },
       }),
-      { code: 'ERR_SSRF_BLOCKED' },
-      `Expected DNS SSRF block for ${blockedDnsIp}`,
+      { code: expectedCode },
     );
   }
-  await assert.rejects(
-    fetchFeed({
-      url: 'https://public.example.org/rss.xml',
-      dir,
-      issueId: '2026-12-23',
-      lookup: async (host) =>
-        host === 'public.example.org'
-          ? [{ address: '93.184.216.34', family: 4 }]
-          : [{ address: '172.16.0.9', family: 4 }],
-      fetchImpl: async (reqUrl) => {
-        if (reqUrl.includes('public.example.org')) {
-          return new Response(null, {
-            status: 302,
-            headers: { location: 'https://internal.example.org/rss.xml' },
-          });
-        }
-        throw new Error('must not fetch private hop');
-      },
-    }),
-    { code: 'ERR_SSRF_BLOCKED' },
-  );
 
-  // 3b) Public multi-label HTTPS host resolving to VPN / TUN Fake-IP pools IS allowed
-  for (const fakeIp of ['10.35.26.3', '198.18.0.10', '100.64.1.2']) {
-    const vpnRes = await fetchFeed({
-      url: 'https://openai.com/news/rss.xml',
-      dir,
-      issueId: '2026-12-23',
-      limit: 2,
-      lookup: async () => [{ address: fakeIp, family: 4 }],
-      fetchImpl: async () =>
-        makeResponse(sampleRss, 200, { 'content-type': 'application/rss+xml' }),
-    });
-    assert.equal(
-      vpnRes.ok,
-      true,
-      `Expected VPN TUN Fake-IP ${fakeIp} to be allowed for public HTTPS domain`,
-    );
-    assert.equal(vpnRes.format, 'rss2');
-  }
-
-  // 4) T2 internalStart lock blocks BEFORE DNS or HTTP call (both JS API and CLI)
+  // 4) T2 internalStart lock blocks BEFORE any HTTP call (both JS API and CLI)
   await writeFile(
     join(dir, 'note', 'editions.jsonl'),
     `${JSON.stringify({
@@ -515,21 +468,20 @@ test('fetchFeed enforces T2 lock, SSRF/redirect guards, --save-raw safety, --lim
     })}\n`,
     'utf8',
   );
-  let dnsCalled = false;
+  let fetchCalled = false;
   await assert.rejects(
     fetchFeed({
       url: 'https://feeds.example.org/rss.xml',
       dir,
       issueId: '2026-12-23',
-      lookup: async () => {
-        dnsCalled = true;
-        return publicLookup();
+      fetchImpl: async () => {
+        fetchCalled = true;
+        return makeResponse(sampleRss);
       },
-      fetchImpl: async () => makeResponse(sampleRss),
     }),
     { code: 'ERR_EXTERNAL_LOCKED_AFTER_T2' },
   );
-  assert.equal(dnsCalled, false);
+  assert.equal(fetchCalled, false);
 
   let cliErr;
   try {
@@ -582,7 +534,6 @@ test('fetchFeedBatch fetches concurrently, deduplicates canonical URLs with seen
     limit: 10,
     sinceHours: 24,
     now: '2026-12-23T08:00:00Z',
-    lookup: publicLookup,
     fetchImpl: async (u) => {
       if (u.includes('alpha.example.org')) return makeResponse(feed1);
       if (u.includes('beta.example.org')) return makeResponse(feed2);
@@ -618,7 +569,6 @@ test('fetchFeedBatch fetches concurrently, deduplicates canonical URLs with seen
     issueId: '2026-12-23',
     out: 'note/drafts/2026-12-23/merged-feeds.json',
     limit: 10,
-    lookup: publicLookup,
     fetchImpl: async (u) =>
       u.includes('alpha.example.org') ? makeResponse(feed1) : makeResponse(feed2),
   });

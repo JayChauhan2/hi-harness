@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 import { execFile as execFileCb } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { lookup as dnsLookup } from 'node:dns/promises';
 import {
   access,
   lstat,
@@ -74,109 +73,41 @@ export class FetchImageError extends Error {
   }
 }
 
-const BLOCKED_LOCAL_SUFFIXES = [
-  '.localhost',
-  '.local',
-  '.internal',
-  '.lan',
-  '.home.arpa',
-  '.corp',
-  '.intranet',
-  '.localdomain',
-];
-
-function isBlockedLocalHostname(hostname) {
-  const h = hostname.toLowerCase().replace(/\.+$/, '');
-  if (!h || h === 'localhost' || !h.includes('.')) return true;
-  return BLOCKED_LOCAL_SUFFIXES.some((suffix) => h.endsWith(suffix));
-}
-
-function isVpnTunFakeIpv4(ip) {
-  if (typeof ip !== 'string') return false;
-  const trimmed = ip.trim().replace(/^\[|\]$/g, '');
-  if (!net.isIPv4(trimmed)) return false;
-  const [a, b] = trimmed.split('.').map(Number);
-  if (a === 10) return true; // 10.0.0.0/8 corporate VPN / TUN virtual pool
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15 Clash/Surge TUN Fake-IP
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 Tailscale/TUN CGNAT Fake-IP
-  return false;
-}
-
-function isPrivateIpv4(ip) {
-  const parts = ip.split('.');
-  if (parts.length !== 4) return true;
-  const nums = parts.map((p) => Number(p));
-  if (nums.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return true;
-  const [a, b] = nums;
-  if (a === 0) return true; // 0.0.0.0/8
-  if (a === 10) return true; // 10.0.0.0/8
-  if (a === 100 && b >= 64 && b <= 127) return true; // 100.64.0.0/10 CGNAT
-  if (a === 127) return true; // 127.0.0.0/8 loopback
-  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local
-  if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-  if (a === 192 && b === 168) return true; // 192.168.0.0/16
-  if (a === 192 && b === 0 && nums[2] === 0) return true; // 192.0.0.0/24
-  if (a === 192 && b === 0 && nums[2] === 2) return true; // 192.0.2.0/24 TEST-NET-1
-  if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
-  if (a >= 224) return true; // 224.0.0.0/4 multicast & 240.0.0.0/4 reserved
-  return false;
-}
-
-function parseIpv6Groups(rawIp) {
-  const ip = rawIp.split('%')[0].toLowerCase();
-  // Handle embedded dotted-quad IPv4 suffix (e.g. ::ffff:127.0.0.1)
-  let normalized = ip;
-  const lastColon = ip.lastIndexOf(':');
-  if (lastColon !== -1 && ip.slice(lastColon + 1).includes('.')) {
-    const v4 = ip.slice(lastColon + 1);
-    if (!net.isIPv4(v4)) return null;
-    const octets = v4.split('.').map(Number);
-    const hi = ((octets[0] << 8) | octets[1]).toString(16);
-    const lo = ((octets[2] << 8) | octets[3]).toString(16);
-    normalized = `${ip.slice(0, lastColon)}:${hi}:${lo}`;
-  }
-  const halves = normalized.split('::');
-  if (halves.length > 2) return null;
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(':') : [];
-  const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
-  if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
-  const full = [...left, ...Array(missing).fill('0'), ...right];
-  if (full.length !== 8) return null;
-  const groups = full.map((part) =>
-    /^[0-9a-f]{1,4}$/.test(part) ? Number.parseInt(part, 16) : -1,
-  );
-  if (groups.some((g) => g < 0 || g > 0xffff)) return null;
-  return groups;
-}
-
-export function isPrivateIp(ip) {
-  if (typeof ip !== 'string' || !ip.trim()) return true;
-  const trimmed = ip.trim().replace(/^\[|\]$/g, '');
-  if (net.isIPv4(trimmed)) return isPrivateIpv4(trimmed);
-  if (net.isIPv6(trimmed)) {
-    const g = parseIpv6Groups(trimmed);
-    if (!g) return true;
-    const allZeroPrefix6 = g[0] === 0 && g[1] === 0 && g[2] === 0 && g[3] === 0 && g[4] === 0;
-    // :: unspecified & ::1 loopback
-    if (allZeroPrefix6 && g[5] === 0 && g[6] === 0 && (g[7] === 0 || g[7] === 1)) return true;
-    // ::ffff:0:0/96 IPv4-mapped IPv6 (always reject to block mapped SSRF)
-    if (allZeroPrefix6 && g[5] === 0xffff) return true;
-    // ::/96 deprecated IPv4-compatible
-    if (allZeroPrefix6 && g[5] === 0) return true;
-    // fc00::/7 ULA
-    if ((g[0] & 0xfe00) === 0xfc00) return true;
-    // fe80::/10 link-local
-    if ((g[0] & 0xffc0) === 0xfe80) return true;
-    // fec0::/10 deprecated site-local
-    if ((g[0] & 0xffc0) === 0xfec0) return true;
-    // ff00::/8 multicast
-    if ((g[0] & 0xff00) === 0xff00) return true;
-    // 2001:db8::/32 documentation
-    if (g[0] === 0x2001 && g[1] === 0x0db8) return true;
+function isBlockedLocalIpv4(ip) {
+  const parts = ip.split('.').map(Number);
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) {
     return false;
   }
-  return true;
+  const [a, b] = parts;
+  return a === 127 || ip === '0.0.0.0' || (a === 169 && b === 254);
+}
+
+export function isBlockedLocalHost(rawHost) {
+  if (typeof rawHost !== 'string') return true;
+  const bare = rawHost
+    .trim()
+    .toLowerCase()
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.+$/, '');
+  if (!bare) return true;
+  if (bare === 'localhost' || bare.endsWith('.localhost')) return true;
+  if (net.isIPv4(bare)) return isBlockedLocalIpv4(bare);
+  if (net.isIPv6(bare)) {
+    const ip = bare.split('%')[0];
+    if (ip === '::' || ip === '::1' || /^0+(?::0+){7}$/.test(ip) || /^0+(?::0+){6}:0*1$/.test(ip)) {
+      return true;
+    }
+    const mappedDot = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(ip);
+    if (mappedDot && net.isIPv4(mappedDot[1])) return isBlockedLocalIpv4(mappedDot[1]);
+    const mappedHex = /^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(ip);
+    if (mappedHex) {
+      const hi = Number.parseInt(mappedHex[1], 16);
+      const lo = Number.parseInt(mappedHex[2], 16);
+      return isBlockedLocalIpv4(`${hi >> 8}.${hi & 0xff}.${lo >> 8}.${lo & 0xff}`);
+    }
+    return false;
+  }
+  return false;
 }
 
 export function validateImageUrl(rawUrl) {
@@ -202,13 +133,11 @@ export function validateImageUrl(rawUrl) {
   if (!host) {
     throw new FetchImageError('ERR_UNSAFE_URL', 'URL must include a hostname.');
   }
-  const bareHost = host.replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (net.isIP(bareHost)) {
-    if (isPrivateIp(bareHost)) {
-      throw new FetchImageError('ERR_SSRF_BLOCKED', `Blocked private IP literal "${bareHost}".`);
-    }
-  } else if (isBlockedLocalHostname(bareHost)) {
-    throw new FetchImageError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${host}".`);
+  if (isBlockedLocalHost(host)) {
+    throw new FetchImageError(
+      'ERR_SSRF_BLOCKED',
+      `Blocked local/loopback/metadata host "${host}".`,
+    );
   }
   for (const rawKey of url.searchParams.keys()) {
     const lower = rawKey.toLowerCase();
@@ -446,60 +375,12 @@ async function validateAndPrepareOutputPath(goalDir, outRel) {
   return { outPath, relPath: segments.join('/'), targetMime };
 }
 
-async function assertHostResolvesPublic(parsedUrl, lookupImpl) {
-  const bare = parsedUrl.hostname
-    .toLowerCase()
-    .replace(/^\[|\]$/g, '')
-    .replace(/\.+$/, '');
-  if (net.isIP(bare)) {
-    if (isPrivateIp(bare)) {
-      throw new FetchImageError('ERR_SSRF_BLOCKED', `Blocked private IP "${bare}".`);
-    }
-    return;
-  }
-  if (isBlockedLocalHostname(bare)) {
-    throw new FetchImageError('ERR_SSRF_BLOCKED', `Blocked local/internal host "${bare}".`);
-  }
-  const allowVpnTunFakeIp = parsedUrl.protocol === 'https:';
-  let records;
-  try {
-    records = await lookupImpl(bare, { all: true });
-  } catch (err) {
-    throw new FetchImageError(
-      'ERR_DNS_FAILED',
-      `DNS lookup failed for "${bare}": ${err?.message ?? String(err)}`,
-    );
-  }
-  if (!Array.isArray(records) || records.length === 0) {
-    throw new FetchImageError('ERR_DNS_FAILED', `DNS lookup returned no addresses for "${bare}".`);
-  }
-  for (const rec of records) {
-    const addr = typeof rec === 'string' ? rec : rec?.address;
-    if (!addr) {
-      throw new FetchImageError(
-        'ERR_SSRF_BLOCKED',
-        `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
-      );
-    }
-    if (isPrivateIp(addr)) {
-      if (allowVpnTunFakeIp && isVpnTunFakeIpv4(addr)) {
-        continue;
-      }
-      throw new FetchImageError(
-        'ERR_SSRF_BLOCKED',
-        `Host "${bare}" resolved to private or blocked IP "${String(addr)}".`,
-      );
-    }
-  }
-}
-
-async function downloadWithManualRedirects(initialUrl, lookupImpl, fetchImpl, timeoutMs) {
+async function downloadWithManualRedirects(initialUrl, fetchImpl, timeoutMs) {
   const signal = AbortSignal.timeout(timeoutMs);
   let currentUrl = initialUrl;
 
   for (let hop = 0; hop <= MAX_REDIRECT_HOPS; hop += 1) {
     const parsed = validateImageUrl(currentUrl);
-    await assertHostResolvesPublic(parsed, lookupImpl);
 
     let res;
     try {
@@ -763,7 +644,6 @@ export async function fetchImageBatch(options) {
     minHeight = DEFAULT_MIN_HEIGHT,
     timeoutMs = DEFAULT_TIMEOUT_MS,
     concurrency = DEFAULT_BATCH_CONCURRENCY,
-    lookup = dnsLookup,
     fetchImpl = globalThis.fetch,
     sipsPath = DEFAULT_SIPS_PATH,
   } = options;
@@ -776,7 +656,7 @@ export async function fetchImageBatch(options) {
   }
   const goalDir = path.resolve(dir);
 
-  // 1. Check T2 lock ONCE up front before any network/DNS calls
+  // 1. Check T2 lock ONCE up front before any HTTP calls
   await assertExternalAllowedForIssue(goalDir, issueId);
 
   const autoBudget = resolveBatchAutoBudget(items.length);
@@ -805,7 +685,6 @@ export async function fetchImageBatch(options) {
         minWidth: item.minWidth ?? minWidth,
         minHeight: item.minHeight ?? minHeight,
         timeoutMs,
-        lookup,
         fetchImpl,
         sipsPath,
       });
@@ -847,7 +726,6 @@ export async function fetchImage(options) {
     minWidth = DEFAULT_MIN_WIDTH,
     minHeight = DEFAULT_MIN_HEIGHT,
     timeoutMs = DEFAULT_TIMEOUT_MS,
-    lookup = dnsLookup,
     fetchImpl = globalThis.fetch,
     sipsPath = DEFAULT_SIPS_PATH,
   } = options;
@@ -875,7 +753,7 @@ export async function fetchImage(options) {
 
   const goalDir = path.resolve(dir);
 
-  // 1. T2 lock check FIRST before any DNS/HTTP activity
+  // 1. T2 lock check FIRST before any HTTP activity
   if (!skipT2Check) {
     await assertExternalAllowedForIssue(goalDir, issueId.trim());
   }
@@ -884,8 +762,8 @@ export async function fetchImage(options) {
   const { outPath, relPath, targetMime } = await validateAndPrepareOutputPath(goalDir, out);
   validateImageUrl(url);
 
-  // 3. Download with manual redirects & per-hop anti-SSRF DNS checks
-  const rawBuf = await downloadWithManualRedirects(url, lookup, fetchImpl, timeoutMs);
+  // 3. Download with manual redirects & per-hop URL safety checks
+  const rawBuf = await downloadWithManualRedirects(url, fetchImpl, timeoutMs);
 
   // 4. Sniff raster magic bytes
   const rawMime = sniffImageMime(rawBuf);
@@ -1033,7 +911,7 @@ async function readBatchManifest(batchFlag) {
   return parsed;
 }
 
-const HELP_TEXT = `fetch-image.mjs — Safely fetch, validate, and compress public original-article images (single & concurrent batch, T2-lock & anti-SSRF)
+const HELP_TEXT = `fetch-image.mjs — Safely fetch, validate, and compress public original-article images (single & concurrent batch, T2-lock & HTTPS URL guard)
 
 Usage:
   Single: node fetch-image.mjs --url <https://...> --out <rel-path> --issue-id <issueId> [options]

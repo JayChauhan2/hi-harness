@@ -18,7 +18,7 @@ import { deflateSync } from 'node:zlib';
 import {
   fetchImage,
   fetchImageBatch,
-  isPrivateIp,
+  isBlockedLocalHost,
   parseImageDimensions,
   resolveBatchAutoBudget,
   sniffImageMime,
@@ -92,35 +92,38 @@ function makeResponse(body, status = 200, headers = {}) {
   return new Response(buf, { status, headers });
 }
 
-const publicLookup = async () => [{ address: '93.184.216.34', family: 4 }];
-
-test('isPrivateIp and validateImageUrl block SSRF IPs, non-HTTPS, credentials, and signed params', () => {
-  for (const blockedIp of [
+test('isBlockedLocalHost and validateImageUrl enforce https, no credentials, and literal loopback/metadata blocks without proxy-IP false positives', () => {
+  for (const blocked of [
+    'localhost',
+    'cdn.localhost',
     '127.0.0.1',
-    '10.0.0.1',
-    '172.16.0.1',
-    '172.31.255.255',
-    '192.168.1.1',
-    '169.254.169.254',
-    '100.64.0.1',
+    '127.255.0.1',
     '0.0.0.0',
-    '224.0.0.1',
+    '169.254.169.254',
+    '169.254.0.1',
     '::',
     '::1',
-    'fc00::1',
-    'fd12:3456::1',
-    'fe80::1',
-    'ff02::1',
     '::ffff:127.0.0.1',
-    '::ffff:10.0.0.1',
+    '::ffff:169.254.169.254',
   ]) {
-    assert.equal(isPrivateIp(blockedIp), true, `Expected ${blockedIp} to be private/blocked`);
+    assert.equal(isBlockedLocalHost(blocked), true, `Expected ${blocked} to be blocked`);
   }
-  for (const pubIp of ['93.184.216.34', '1.1.1.1', '2606:2800:220:1:248:1893:25c8:1946']) {
-    assert.equal(isPrivateIp(pubIp), false, `Expected ${pubIp} to be public`);
+  for (const allowed of [
+    'images.openai.com',
+    '93.184.216.34',
+    '1.1.1.1',
+    '10.35.26.3',
+    '172.16.0.1',
+    '192.168.1.1',
+    '198.18.0.1',
+    '100.64.0.1',
+    'fc00::1',
+    '2606:2800:220:1:248:1893:25c8:1946',
+  ]) {
+    assert.equal(isBlockedLocalHost(allowed), false, `Expected ${allowed} to be allowed`);
   }
 
-  for (const badUrl of [
+  for (const unsafeUrl of [
     'http://example.com/photo.jpg',
     'file:///etc/passwd',
     'data:image/png;base64,AAAA',
@@ -131,39 +134,21 @@ test('isPrivateIp and validateImageUrl block SSRF IPs, non-HTTPS, credentials, a
     'https://example.com/photo.jpg?sig=xyz',
     'https://example.com/photo.jpg?api_key=k',
     'https://example.com/photo.jpg?custom_token=1',
-    'https://localhost/a.png',
-    'https://intranet/a.png',
-    'https://foo.localhost/a.png',
-    'https://foo.local/a.png',
-    'https://foo.internal/a.png',
-    'https://foo.lan/a.png',
-    'https://foo.home.arpa/a.png',
-    'https://foo.corp/a.png',
-    'https://foo.intranet/a.png',
-    'https://foo.localdomain/a.png',
-    'https://127.0.0.1/a.png',
-    'https://10.35.26.3/a.png',
-    'https://198.18.0.1/a.png',
-    'https://100.64.0.1/a.png',
-    'https://192.168.1.1/a.png',
-    'https://169.254.169.254/a.png',
-    'https://[::1]/a.png',
   ]) {
-    assert.throws(() => validateImageUrl(badUrl), `Expected rejection for ${badUrl}`);
+    assert.throws(() => validateImageUrl(unsafeUrl), { code: 'ERR_UNSAFE_URL' });
   }
-  for (const ssrfUrl of [
-    'https://10.35.26.3/a.png',
-    'https://198.18.0.1/a.png',
-    'https://100.64.0.1/a.png',
-    'https://127.0.0.1/a.png',
-    'https://192.168.1.1/a.png',
-    'https://169.254.169.254/a.png',
+  for (const blockedUrl of [
     'https://localhost/a.png',
-    'https://foo.internal/a.png',
-    'https://foo.local/a.png',
-    'https://intranet/a.png',
+    'https://foo.localhost/a.png',
+    'https://127.0.0.1/a.png',
+    'https://0.0.0.0/a.png',
+    'https://169.254.169.254/a.png',
+    'https://169.254.20.1/a.png',
+    'https://[::1]/a.png',
+    'https://[::]/a.png',
+    'https://[::ffff:127.0.0.1]/a.png',
   ]) {
-    assert.throws(() => validateImageUrl(ssrfUrl), { code: 'ERR_SSRF_BLOCKED' });
+    assert.throws(() => validateImageUrl(blockedUrl), { code: 'ERR_SSRF_BLOCKED' });
   }
 
   const okUrl = validateImageUrl(
@@ -172,7 +157,7 @@ test('isPrivateIp and validateImageUrl block SSRF IPs, non-HTTPS, credentials, a
   assert.equal(okUrl.hostname, 'cdn.example.org');
 });
 
-test('fetchImage blocks immediately on T2 internalStart lock before any DNS or HTTP call', async (t) => {
+test('fetchImage blocks immediately on T2 internalStart lock before any HTTP call', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-t2-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note'), { recursive: true });
@@ -188,7 +173,6 @@ test('fetchImage blocks immediately on T2 internalStart lock before any DNS or H
     'utf8',
   );
 
-  let dnsCalled = false;
   let fetchCalled = false;
   await assert.rejects(
     fetchImage({
@@ -196,10 +180,6 @@ test('fetchImage blocks immediately on T2 internalStart lock before any DNS or H
       out: 'note/drafts/2026-12-23/hero.jpg',
       dir,
       issueId: '2026-12-23',
-      lookup: async () => {
-        dnsCalled = true;
-        return [{ address: '93.184.216.34', family: 4 }];
-      },
       fetchImpl: async () => {
         fetchCalled = true;
         return makeResponse(makePng(640, 360));
@@ -207,7 +187,6 @@ test('fetchImage blocks immediately on T2 internalStart lock before any DNS or H
     }),
     { code: 'ERR_EXTERNAL_LOCKED_AFTER_T2' },
   );
-  assert.equal(dnsCalled, false);
   assert.equal(fetchCalled, false);
 
   // Also verify CLI exits non-zero with ERR_EXTERNAL_LOCKED_AFTER_T2
@@ -236,82 +215,38 @@ test('fetchImage blocks immediately on T2 internalStart lock before any DNS or H
   assert.equal(JSON.parse(cliErr.stdout).code, 'ERR_EXTERNAL_LOCKED_AFTER_T2');
 });
 
-test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, tiny icons, and path/symlink escapes', async (t) => {
+test('fetchImage blocks redirect to local/metadata/non-HTTPS, non-raster HTML/SVG, tiny icons, and path/symlink escapes', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'hz-fetch-sec-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
 
-  // 1) DNS resolves to private/blocked IP (loopback, metadata, LAN, ULA, link-local)
-  for (const ip of [
-    '127.0.0.1',
-    '169.254.169.254',
-    '192.168.1.10',
-    '172.16.0.5',
-    '::1',
-    'fc00::1',
-    'fe80::1',
+  // 1) Redirect from public host to loopback / metadata / non-HTTPS / credential URL is blocked
+  for (const [location, expectedCode] of [
+    ['https://localhost/secret.png', 'ERR_SSRF_BLOCKED'],
+    ['https://127.0.0.1/secret.png', 'ERR_SSRF_BLOCKED'],
+    ['https://[::1]/secret.png', 'ERR_SSRF_BLOCKED'],
+    ['https://169.254.169.254/latest/meta-data', 'ERR_SSRF_BLOCKED'],
+    ['http://cdn.example.org/insecure.png', 'ERR_UNSAFE_URL'],
+    ['https://user:pass@cdn.example.org/cred.png', 'ERR_UNSAFE_URL'],
   ]) {
-    let fetched = false;
     await assert.rejects(
       fetchImage({
-        url: 'https://evil-dns.example.org/hero.png',
-        out: 'note/drafts/hero.png',
+        url: 'https://public.example.org/start.png',
+        out: 'note/drafts/redir.png',
         dir,
         issueId: '2026-12-23',
-        lookup: async () => [{ address: ip, family: ip.includes(':') ? 6 : 4 }],
-        fetchImpl: async () => {
-          fetched = true;
-          return makeResponse(makePng(640, 360));
+        fetchImpl: async (reqUrl) => {
+          if (reqUrl.includes('public.example.org')) {
+            return new Response(null, { status: 302, headers: { location } });
+          }
+          throw new Error(`Must not fetch blocked redirect target ${location}`);
         },
       }),
-      { code: 'ERR_SSRF_BLOCKED' },
-    );
-    assert.equal(fetched, false);
-  }
-
-  // 1b) Public multi-label HTTPS host resolving to VPN / TUN Fake-IP pools IS allowed
-  const smallPng = makePng(640, 360, false);
-  for (const [idx, fakeIp] of ['10.35.26.3', '198.18.0.10', '100.64.1.2'].entries()) {
-    const vpnImgRes = await fetchImage({
-      url: 'https://images.openai.com/hero.png',
-      out: `note/drafts/vpn-${idx}.png`,
-      dir,
-      issueId: '2026-12-23',
-      lookup: async () => [{ address: fakeIp, family: 4 }],
-      fetchImpl: async () => makeResponse(smallPng, 200, { 'content-type': 'image/png' }),
-    });
-    assert.equal(
-      vpnImgRes.ok,
-      true,
-      `Expected VPN TUN Fake-IP ${fakeIp} to be allowed for public HTTPS image domain`,
+      { code: expectedCode },
     );
   }
 
-  // 2) Redirect from public host to host resolving to private IP
-  await assert.rejects(
-    fetchImage({
-      url: 'https://public.example.org/start.png',
-      out: 'note/drafts/redir.png',
-      dir,
-      issueId: '2026-12-23',
-      lookup: async (host) =>
-        host === 'public.example.org'
-          ? [{ address: '93.184.216.34', family: 4 }]
-          : [{ address: '192.168.1.50', family: 4 }],
-      fetchImpl: async (reqUrl) => {
-        if (reqUrl.includes('public.example.org')) {
-          return new Response(null, {
-            status: 302,
-            headers: { location: 'https://internal-hop.example.org/secret.png' },
-          });
-        }
-        throw new Error('Must not fetch private redirect target');
-      },
-    }),
-    { code: 'ERR_SSRF_BLOCKED' },
-  );
-
-  // 3) Non-raster HTML / SVG payload rejected
+  // 2) Non-raster HTML / SVG payload rejected
   for (const payload of [
     '<!doctype html><html><body>Not an image</body></html>',
     '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"></svg>',
@@ -322,27 +257,25 @@ test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, t
         out: 'note/drafts/fake.png',
         dir,
         issueId: '2026-12-23',
-        lookup: publicLookup,
         fetchImpl: async () => makeResponse(payload),
       }),
       { code: 'ERR_UNSUPPORTED_IMAGE_FORMAT' },
     );
   }
 
-  // 4) Tiny 64x64 icon rejected (< 320x180)
+  // 3) Tiny 64x64 icon rejected (< 320x180)
   await assert.rejects(
     fetchImage({
       url: 'https://cdn.example.org/favicon.png',
       out: 'note/drafts/icon.png',
       dir,
       issueId: '2026-12-23',
-      lookup: publicLookup,
       fetchImpl: async () => makeResponse(makePng(64, 64)),
     }),
     { code: 'ERR_IMAGE_TOO_SMALL' },
   );
 
-  // 5) Path traversal and symlink escape on --out rejected
+  // 4) Path traversal and symlink escape on --out rejected
   const outsideDir = await mkdtemp(join(tmpdir(), 'hz-fetch-outside-'));
   t.after(() => rm(outsideDir, { recursive: true, force: true }));
   await symlink(outsideDir, join(dir, 'note', 'drafts', 'escape-dir'));
@@ -354,7 +287,6 @@ test('fetchImage blocks DNS SSRF, redirect-to-private-IP, non-raster HTML/SVG, t
         out: badOut,
         dir,
         issueId: '2026-12-23',
-        lookup: publicLookup,
         fetchImpl: async () => makeResponse(makePng(640, 360)),
       }),
       { code: 'ERR_INVALID_OUTPUT_PATH' },
@@ -376,7 +308,6 @@ test('fetchImage saves fitting PNG directly and resizes/compresses large PNG to 
     out: 'note/drafts/2026-12-23/story-1.png',
     dir,
     issueId: '2026-12-23',
-    lookup: publicLookup,
     fetchImpl: async () => makeResponse(smallPng, 200, { 'content-type': 'image/png' }),
   });
   assert.equal(fastRes.ok, true);
@@ -410,7 +341,6 @@ test('fetchImage saves fitting PNG directly and resizes/compresses large PNG to 
       issueId: '2026-12-23',
       maxWidth: 960,
       maxBytes: 110_000,
-      lookup: publicLookup,
       fetchImpl: async () => makeResponse(bigPng, 200, { 'content-type': 'image/png' }),
     });
     assert.equal(compressedRes.ok, true);
@@ -456,7 +386,6 @@ test('fetchImageBatch scales auto-budget across batch sizes, tolerates partial f
     items,
     dir,
     issueId: '2026-12-23',
-    lookup: publicLookup,
     fetchImpl: async (u) =>
       u.includes('missing.png')
         ? makeResponse('Not Found', 404)
