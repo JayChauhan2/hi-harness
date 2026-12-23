@@ -37,6 +37,7 @@ export function createUnifiedOutput(options: {
   ) => Promise<import('@hi-harness/contracts').OutputChannel[]>;
   reviewModelPriority?: readonly string[];
   models?: ReturnType<typeof import('@hi-harness/runtime').createRuntimeModelSettings>;
+  now?: () => Date;
 }) {
   const { storage, conversations, runtimes } = options;
   const priority = [...(options.reviewModelPriority ?? []), 'deepseek-flash', 'gpt-6-luna'];
@@ -158,6 +159,7 @@ export function createUnifiedOutput(options: {
   }
   const outputs = createOutputService({
     ...(options.onOutputGate && { onOutputGate: options.onOutputGate }),
+    ...(options.now && { now: options.now }),
     async reviewModels(context) {
       return catalog(context, (await conversations.main(context)).runtimeProfileId);
     },

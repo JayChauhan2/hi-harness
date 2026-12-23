@@ -75,11 +75,17 @@ function eventTargetKey(target: { type: string; id: string }): string {
   return JSON.stringify([target.type, target.id]);
 }
 
-function prefixUpperBound(prefix: string): string | undefined {
-  if (!prefix) return undefined;
-  const last = prefix.charCodeAt(prefix.length - 1);
-  if ((last >= 0xd800 && last <= 0xdfff) || last >= 0xffff) return undefined;
-  return prefix.slice(0, -1) + String.fromCharCode(last + 1);
+const upgradedDecisionIndexDbs = new WeakSet<DatabaseSync>();
+
+function hasTaskCreatedDecisionIndex(db: DatabaseSync): boolean {
+  if (upgradedDecisionIndexDbs.has(db)) return true;
+  const row = prepareCached(
+    db,
+    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'records_chat_message_decision'",
+  ).get() as { sql?: unknown } | undefined;
+  const ready = typeof row?.sql === 'string' && row.sql.includes("'task-created:*'");
+  if (ready) upgradedDecisionIndexDbs.add(db);
+  return ready;
 }
 
 function queryConversationRows(
@@ -96,7 +102,7 @@ function queryConversationRows(
     `CASE WHEN ${field} GLOB '[0-9]*' THEN julianday(${field}) END`;
   const human = "json_extract(value,'$.role')='user' AND json_extract(value,'$.origin') IS NULL";
   const decision = `(json_extract(value,'$.role')<>'system' OR json_extract(value,'$.sourceRef') GLOB 'goal:*'
-  OR json_extract(value,'$.sourceRef') GLOB 'speak:*')`;
+  OR json_extract(value,'$.sourceRef') GLOB 'speak:*' OR json_extract(value,'$.sourceRef') GLOB 'task-created:*')`;
   const workConversation = "json_extract(value,'$.view.conversationId')";
   const workMessage = "json_extract(value,'$.view.messageId')";
   const workRun = "json_extract(value,'$.view.runId')";
@@ -188,7 +194,11 @@ function queryConversationRows(
         add("json_extract(value,'$.transcriptOnly') IS NOT 1");
       if (query.eventDecision) {
         add(decision);
-        if (query.conversationId && query.latest) index = 'records_chat_message_decision';
+        if (query.conversationId && query.latest) {
+          index = hasTaskCreatedDecisionIndex(db)
+            ? 'records_chat_message_decision'
+            : 'records_chat_message_seq';
+        }
       }
       if (query.cardResponses) {
         add("json_extract(value,'$.cardResponse') IS NOT NULL");
@@ -202,23 +212,6 @@ function queryConversationRows(
       }
       if (query.sourceRef !== undefined) {
         add("json_extract(value,'$.sourceRef')=?", query.sourceRef);
-        index = 'records_chat_message_source';
-      } else if (query.sourceRefPrefix !== undefined) {
-        const upper = prefixUpperBound(query.sourceRefPrefix);
-        add("json_extract(value,'$.sourceRef') IS NOT NULL");
-        if (upper !== undefined) {
-          add(
-            "json_extract(value,'$.sourceRef')>=? AND json_extract(value,'$.sourceRef')<?",
-            query.sourceRefPrefix,
-            upper,
-          );
-        } else {
-          add(
-            "substr(json_extract(value,'$.sourceRef'),1,?)=?",
-            query.sourceRefPrefix.length,
-            query.sourceRefPrefix,
-          );
-        }
         index = 'records_chat_message_source';
       }
       if (query.steeringRunId !== undefined) {

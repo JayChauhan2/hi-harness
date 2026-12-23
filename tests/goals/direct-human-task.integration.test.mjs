@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openSqliteStorage } from '../../plugins/storage/sqlite/dist/index.js';
+import { computeAgentDirName, openSqliteStorage } from '../../plugins/storage/sqlite/dist/index.js';
 import {
   HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
   HUMAN_TASK_NOTICES_COLLECTION,
@@ -66,6 +67,7 @@ async function openInstance(root, options = {}) {
     conversations,
     locale: () => locale,
     timezone: 'Asia/Shanghai',
+    ...(options.now ? { now: options.now } : {}),
   });
   const tools = createGoalToolService(storage, {
     async taskOwner(ctx, origin) {
@@ -213,6 +215,100 @@ test('Goal background human task creation syncs one concise idempotent notice to
   assert.equal(outputMessages.length, 1);
   assert.equal(outputMessages[0].messageId, mainMessages[0].messageId);
   assert.match(outputMessages[0].text, /已记待办「发送发版公告」/);
+
+  // decisionState must also include recent task-created: notices through the single decision index query.
+  const decision = await f.conversations.decisionState(context, f.main.conversationId);
+  assert.equal(decision.recentMessages.length, 1);
+  assert.equal(decision.recentMessages[0].sourceRef, `task-created:${first.output.taskId}`);
+  assert.match(decision.recentMessages[0].text, /已记待办「发送发版公告」/);
+
+  // Verify the real SQLite v2 pa-main.sqlite uses records_chat_message_decision without temp B-tree sort.
+  const mainDbPath = join(
+    f.storage.databasePath,
+    'agents',
+    computeAgentDirName(context.scope),
+    'pa-main.sqlite',
+  );
+  const probeDb = new DatabaseSync(mainDbPath, { readOnly: true });
+  try {
+    const plan = probeDb
+      .prepare(
+        `EXPLAIN QUERY PLAN
+         SELECT id,revision,value FROM records INDEXED BY records_chat_message_decision
+         WHERE tenant=? AND account=? AND agent=? AND collection='conversation-messages'
+           AND json_extract(value,'$.conversationId')=?
+           AND json_extract(value,'$.transcriptOnly') IS NOT 1
+           AND (json_extract(value,'$.role')<>'system'
+             OR json_extract(value,'$.sourceRef') GLOB 'goal:*'
+             OR json_extract(value,'$.sourceRef') GLOB 'speak:*'
+             OR json_extract(value,'$.sourceRef') GLOB 'task-created:*')
+         ORDER BY json_extract(value,'$.seq') DESC LIMIT ?`,
+      )
+      .all(
+        context.scope.tenantId,
+        context.scope.accountId,
+        context.scope.agentId,
+        f.main.conversationId,
+        13,
+      )
+      .map((row) => String(row.detail));
+    assert.ok(
+      plan.some((line) => line.includes('USING INDEX records_chat_message_decision')),
+      `Expected index scan on records_chat_message_decision, got: ${plan.join(' | ')}`,
+    );
+    assert.equal(
+      plan.some((line) => line.includes('USE TEMP B-TREE FOR ORDER BY')),
+      false,
+      `Unexpected temp B-tree sort: ${plan.join(' | ')}`,
+    );
+  } finally {
+    probeDb.close();
+  }
+
+  // Also verify an existing pre-0040 SQLite v2 pa-main.sqlite works on read-first open and auto-upgrades on write open.
+  await f.close();
+  const downgradeDb = new DatabaseSync(mainDbPath);
+  try {
+    downgradeDb.exec(`
+      DROP INDEX IF EXISTS records_chat_message_decision;
+      CREATE INDEX records_chat_message_decision ON records (
+        tenant,account,agent,json_extract(value,'$.conversationId'),json_extract(value,'$.seq')
+      ) WHERE collection='conversation-messages' AND (
+        json_extract(value,'$.role')<>'system'
+        OR json_extract(value,'$.sourceRef') GLOB 'goal:*'
+        OR json_extract(value,'$.sourceRef') GLOB 'speak:*'
+      );
+    `);
+  } finally {
+    downgradeDb.close();
+  }
+  const reopened = await openInstance(f.root, { locale: 'zh-CN' });
+  t.after(() => reopened.close());
+  // Read-only path before any write must NOT fail with "cannot use index" and still returns the task-created notice.
+  const preWriteOutput = await reopened.conversations.outputMessages(context, {
+    conversationId: f.main.conversationId,
+    refs: [],
+  });
+  assert.equal(preWriteOutput.length, 1);
+  assert.equal(preWriteOutput[0].messageId, mainMessages[0].messageId);
+  // First write opens pa-main.sqlite RW and automatically upgrades records_chat_message_decision in place.
+  await reopened.conversations.appendExternalMessage(context, {
+    conversationId: f.main.conversationId,
+    messageKey: 'post-reopen-trigger',
+    sourceRef: 'output-receipt:post-reopen',
+    text: 'Trigger RW open',
+  });
+  const upgradedProbe = new DatabaseSync(mainDbPath, { readOnly: true });
+  try {
+    const idx = upgradedProbe
+      .prepare(
+        "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'records_chat_message_decision'",
+      )
+      .get();
+    assert.match(String(idx?.sql ?? ''), /'task-created:\*'/);
+  } finally {
+    upgradedProbe.close();
+  }
 
   // Main's conversation context compilation must NOT pull task-created: into queued pending events.
   const nextUserTrigger = {
@@ -1306,4 +1402,474 @@ test('task tool schemas are concise English without duplicated top-level descrip
   );
   const deleteDef = goalToolDefinitions.find((tool) => tool.name === 'tasks_delete');
   assert.match(deleteDef.description, /Confirm explicitly with the user before deleting/i);
+});
+
+test('tasks.delete atomically removes pending notice, notice record, and creation receipt and prevents ghost Main delivery', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const goalBgOrigin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'delete-cleanup-goal-run',
+    goalSession: true,
+    trigger: { kind: 'event', sourceId: 'evt-del-1', summary: 'event' },
+  };
+  const mainBgOrigin = {
+    conversationId: f.main.conversationId,
+    runId: 'delete-cleanup-main-run',
+    trigger: { kind: 'event', sourceId: 'evt-del-2', summary: 'event' },
+  };
+
+  // Goal background human task crashes before append -> leaves pending notice + pending marker.
+  f.setAppendMode('fail-before-append');
+  const pendingGoalTask = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'del-goal-1',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: {
+      worker: 'human',
+      title: '即将删除的待办',
+      description: '删除后不应再补发主聊通知',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(pendingGoalTask.isError, false);
+  const goalTaskId = pendingGoalTask.output.taskId;
+  assert.ok(
+    await f.storage.transaction(context, (tx) => tx.get(HUMAN_TASK_NOTICES_COLLECTION, goalTaskId)),
+  );
+  assert.ok(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, goalTaskId),
+    ),
+  );
+
+  // Main background human task persists a host creation receipt.
+  const mainTask = await f.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'del-main-1',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      worker: 'human',
+      title: '主聊待删待办',
+      description: '删除时同时清理创建回执',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(mainTask.isError, false);
+  const mainTaskId = mainTask.output.taskId;
+  assert.ok(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, mainTaskId),
+    ),
+  );
+
+  // Delete both tasks via tasks_delete.
+  const delGoal = await f.tools.invoke(context, {
+    name: 'tasks_delete',
+    callId: 'delete-goal-task',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: { taskId: goalTaskId, expectedRevision: 1 },
+  });
+  assert.equal(delGoal.isError, false);
+  const delMain = await f.tools.invoke(context, {
+    name: 'tasks_delete',
+    callId: 'delete-main-task',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: { taskId: mainTaskId, expectedRevision: 1 },
+  });
+  assert.equal(delMain.isError, false);
+
+  // All 3 sidecar collections must be atomically cleared for the deleted tasks.
+  assert.equal(
+    await f.storage.transaction(context, (tx) => tx.get(HUMAN_TASK_NOTICES_COLLECTION, goalTaskId)),
+    null,
+  );
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_PENDING_COLLECTION, goalTaskId),
+    ),
+    null,
+  );
+  assert.equal(
+    await f.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, mainTaskId),
+    ),
+    null,
+  );
+
+  // Restart with normal delivery enabled and run resume -> ZERO ghost Main notices delivered.
+  await f.close();
+  const restarted = await openInstance(f.root, { locale: 'zh-CN' });
+  t.after(() => restarted.close());
+  await restarted.humanTaskNotices.resume(context);
+  const snapshot = await restarted.conversations.snapshot(context);
+  const mainMessages = snapshot.messages.filter((m) => m.conversationId === f.main.conversationId);
+  assert.equal(mainMessages.length, 0);
+  assert.equal(restarted.getAppendCalls(), 0);
+});
+
+test('startup resume prunes stale >7d delivered notices and terminal/unclaimed creation receipts while preserving pending, recent, active-output, and other-principal records', async (t) => {
+  const f = await setup(t, 'zh-CN');
+  const dayMs = 24 * 60 * 60 * 1000;
+  let currentTimeMs = Date.parse('2026-12-10T00:00:00.000Z');
+  const clock = () => new Date(currentTimeMs);
+
+  // Reopen with controllable clock for humanTaskNotices & outputs.
+  await f.close();
+  const timed = await openInstance(f.root, { locale: 'zh-CN', now: clock });
+  t.after(() => timed.close());
+
+  const goalBgOrigin = {
+    conversationId: f.goalConversation.conversationId,
+    runId: 'ttl-goal-run',
+    goalSession: true,
+    trigger: { kind: 'event', sourceId: 'evt-ttl-1', summary: 'event' },
+  };
+  const mainBgOrigin = {
+    conversationId: f.main.conversationId,
+    runId: 'ttl-main-run',
+    trigger: { kind: 'event', sourceId: 'evt-ttl-2', summary: 'event' },
+  };
+
+  // 1. Create a delivered Goal notice at Day 0 (will be >7d old when we advance to Day 8).
+  const oldDelivered = await timed.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'ttl-old-delivered',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: {
+      worker: 'human',
+      title: '八天前已送达的待办',
+      description: '测试过期清理',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(oldDelivered.isError, false);
+  assert.equal(oldDelivered.output.syncedToMain, true);
+
+  // 2. Create a pending Goal notice at Day 0 that fails delivery so it stays pending across Day 8.
+  timed.setAppendMode('fail-before-append');
+  const oldPending = await timed.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'ttl-old-pending',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: {
+      worker: 'human',
+      title: '八天前仍未送达的待办',
+      description: 'pending 绝不可被过期清理',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  assert.equal(oldPending.isError, false);
+  assert.equal(oldPending.output.syncedToMain, undefined);
+
+  // 3. Advance clock to Day 5 and create a recent delivered Goal notice (only 3d old on Day 8 -> must survive & support replay).
+  timed.setAppendMode('normal');
+  currentTimeMs += 5 * dayMs;
+  const recentDeliveredInput = {
+    worker: 'human',
+    title: '三天前已送达的待办',
+    description: '保留期内继续支持幂等回放',
+    dueAt: null,
+    checkAt: null,
+  };
+  const recentDelivered = await timed.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'ttl-recent-delivered',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: recentDeliveredInput,
+  });
+  assert.equal(recentDelivered.isError, false);
+  assert.equal(recentDelivered.output.syncedToMain, true);
+
+  // Seed another principal's >7d delivered notice to verify strict principal isolation during pruning.
+  const otherPrincipalNoticeId = 'other-principal-old-notice';
+  await timed.storage.transaction(context, (tx) =>
+    tx.put(HUMAN_TASK_NOTICES_COLLECTION, {
+      id: otherPrincipalNoticeId,
+      expectedRevision: null,
+      value: {
+        taskId: otherPrincipalNoticeId,
+        principalId: 'bob',
+        conversationId: f.main.conversationId,
+        messageKey: `task-created:${otherPrincipalNoticeId}`,
+        sourceRef: `task-created:${otherPrincipalNoticeId}`,
+        text: 'Bob old notice',
+        status: 'delivered',
+        createdAt: '2026-12-01T00:00:00.000Z',
+        deliveredAt: '2026-12-01T00:00:00.000Z',
+        messageId: 'm-bob-1',
+      },
+    }),
+  );
+
+  // Also seed Main creation receipts at Day 0 / Day 5 for outputs.resume() TTL pruning tests.
+  const outputs = createUnifiedOutput({
+    storage: timed.storage,
+    conversations: {
+      ...timed.conversations,
+      async main(ctx) {
+        const main = await timed.conversations.main(ctx);
+        return { ...main, runtimeProfileId: 'test', runtimeModel: { id: 'mock-reviewer' } };
+      },
+    },
+    scheduler: () => ({ clock: { schedule() {}, cancel() {} } }),
+    now: clock,
+    runtimes: {
+      nativeInferenceModels: async () => [],
+      complete: async () => JSON.stringify({ decision: 'suppress', reason: 'normal' }),
+    },
+  });
+  t.after(() => outputs.close());
+  const outputTool = createOutputToolService(outputs);
+
+  // Receipt A: claimed and settled ('written') at Day 0 -> pruned on Day 8.
+  const receiptTaskWritten = await timed.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'receipt-written',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      worker: 'human',
+      title: '已发通知的主聊待办',
+      description: '已终态',
+      dueAt: null,
+      checkAt: null,
+    },
+  });
+  const writtenOut = await outputTool.invoke(context, {
+    name: 'request_output',
+    callId: 'out-written',
+    runId: mainBgOrigin.runId,
+    origin: mainBgOrigin,
+    input: {
+      reason: 'update',
+      itemRef: { type: 'task', id: receiptTaskWritten.output.taskId },
+      content: {
+        type: 'text',
+        text: '已记待办「已发通知的主聊待办」',
+        purpose: 'human_task_created',
+      },
+    },
+  });
+  assert.equal((await settledOutput(outputs, writtenOut.output.requestId)).status, 'written');
+
+  // Backdate Receipt A's createdAt to Day 0 (8 days before Day 8).
+  const day0Iso = new Date(Date.parse('2026-12-10T00:00:00.000Z')).toISOString();
+  const day5Iso = new Date(Date.parse('2026-12-15T00:00:00.000Z')).toISOString();
+  await timed.storage.transaction(context, async (tx) => {
+    const row = await tx.get(
+      HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+      receiptTaskWritten.output.taskId,
+    );
+    await tx.put(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, {
+      id: row.id,
+      expectedRevision: row.revision,
+      value: { ...row.value, createdAt: day0Iso },
+    });
+    // Receipt B: unclaimed, >7d old -> pruned.
+    await tx.put(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, {
+      id: 'receipt-old-unclaimed',
+      expectedRevision: null,
+      value: {
+        taskId: 'receipt-old-unclaimed',
+        principalId: context.principalId,
+        conversationId: f.main.conversationId,
+        runId: mainBgOrigin.runId,
+        createdAt: day0Iso,
+      },
+    });
+    // Receipt C: claimed by a missing/pruned output request, >7d old -> pruned.
+    await tx.put(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, {
+      id: 'receipt-old-orphan',
+      expectedRevision: null,
+      value: {
+        taskId: 'receipt-old-orphan',
+        principalId: context.principalId,
+        conversationId: f.main.conversationId,
+        runId: mainBgOrigin.runId,
+        createdAt: day0Iso,
+        noticeRequestId: 'missing-output-req-id',
+      },
+    });
+    // Receipt D: claimed by an ACTIVE/IN-FLIGHT ('deferred') output request, >7d old -> MUST BE PRESERVED!
+    const activeReqId = 'active-deferred-output-req';
+    await tx.put('output-requests', {
+      id: activeReqId,
+      expectedRevision: null,
+      value: {
+        requestId: activeReqId,
+        version: 1,
+        principalId: context.principalId,
+        origin: mainBgOrigin,
+        callId: 'active-call',
+        input: {
+          reason: 'update',
+          itemRef: { type: 'task', id: 'receipt-old-active' },
+          content: { type: 'text', text: 'In-flight notice', purpose: 'human_task_created' },
+        },
+        direct: false,
+        evidenceVersion: 'ev',
+        fingerprint: 'fp-active',
+        createdAt: day0Iso,
+        notifiedVersion: 0,
+        status: 'deferred',
+        reason: 'quiet_or_budget',
+        nextReviewAt: new Date(Date.parse('2026-12-25T00:00:00.000Z')).toISOString(),
+        deliveries: [],
+      },
+    });
+    await tx.put(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, {
+      id: 'receipt-old-active',
+      expectedRevision: null,
+      value: {
+        taskId: 'receipt-old-active',
+        principalId: context.principalId,
+        conversationId: f.main.conversationId,
+        runId: mainBgOrigin.runId,
+        createdAt: day0Iso,
+        noticeRequestId: activeReqId,
+      },
+    });
+    // Receipt E: recent (Day 5, 3d old on Day 8) -> PRESERVED.
+    await tx.put(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, {
+      id: 'receipt-recent',
+      expectedRevision: null,
+      value: {
+        taskId: 'receipt-recent',
+        principalId: context.principalId,
+        conversationId: f.main.conversationId,
+        runId: mainBgOrigin.runId,
+        createdAt: day5Iso,
+      },
+    });
+    // Receipt F: stale (>7d old) but owned by another principal ('bob') -> PRESERVED.
+    await tx.put(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, {
+      id: 'receipt-other-principal',
+      expectedRevision: null,
+      value: {
+        taskId: 'receipt-other-principal',
+        principalId: 'bob',
+        conversationId: f.main.conversationId,
+        runId: mainBgOrigin.runId,
+        createdAt: day0Iso,
+      },
+    });
+  });
+
+  // Advance clock to Day 8 (strictly >7d after Day 0, only 3d after Day 5).
+  currentTimeMs = Date.parse('2026-12-18T00:00:01.000Z');
+
+  // Keep oldPending failing on first resume to prove pending rows are NEVER pruned even when >7d old!
+  timed.setAppendMode('fail-before-append');
+  await timed.humanTaskNotices.resume(context);
+
+  assert.equal(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_COLLECTION, oldDelivered.output.taskId),
+    ),
+    null,
+    'delivered notice older than 7d should be pruned',
+  );
+  assert.equal(
+    (
+      await timed.storage.transaction(context, (tx) =>
+        tx.get(HUMAN_TASK_NOTICES_COLLECTION, oldPending.output.taskId),
+      )
+    )?.value.status,
+    'pending',
+    'pending notice older than 7d must NEVER be pruned',
+  );
+  assert.equal(
+    (
+      await timed.storage.transaction(context, (tx) =>
+        tx.get(HUMAN_TASK_NOTICES_COLLECTION, recentDelivered.output.taskId),
+      )
+    )?.value.status,
+    'delivered',
+    'recent delivered notice within 7d must be preserved',
+  );
+  assert.ok(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_NOTICES_COLLECTION, otherPrincipalNoticeId),
+    ),
+    'other principal delivered notice must not be pruned',
+  );
+
+  // Recent delivered notice still supports idempotent tool replay without duplicating!
+  const callsBeforeReplay = timed.getAppendCalls();
+  timed.setAppendMode('normal');
+  const recentReplay = await timed.tools.invoke(context, {
+    name: 'tasks_create',
+    callId: 'ttl-recent-delivered',
+    runId: goalBgOrigin.runId,
+    origin: goalBgOrigin,
+    input: recentDeliveredInput,
+  });
+  assert.equal(recentReplay.isError, false);
+  assert.equal(recentReplay.output.taskId, recentDelivered.output.taskId);
+  assert.equal(recentReplay.output.syncedToMain, true);
+  assert.equal(timed.getAppendCalls(), callsBeforeReplay);
+
+  // Next resume with normal delivery delivers the >7d pending notice and retains it with fresh deliveredAt.
+  await timed.humanTaskNotices.resume(context);
+  assert.equal(
+    (
+      await timed.storage.transaction(context, (tx) =>
+        tx.get(HUMAN_TASK_NOTICES_COLLECTION, oldPending.output.taskId),
+      )
+    )?.value.status,
+    'delivered',
+  );
+
+  // Run outputs.resume(context) on Day 8 -> prunes stale unclaimed/terminal/orphan receipts only.
+  await outputs.resume(context);
+  assert.equal(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, receiptTaskWritten.output.taskId),
+    ),
+    null,
+    'terminal written creation receipt >7d should be pruned',
+  );
+  assert.equal(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, 'receipt-old-unclaimed'),
+    ),
+    null,
+    'unclaimed creation receipt >7d should be pruned',
+  );
+  assert.equal(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, 'receipt-old-orphan'),
+    ),
+    null,
+    'orphan creation receipt >7d should be pruned',
+  );
+  assert.ok(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, 'receipt-old-active'),
+    ),
+    'creation receipt linked to an active/in-flight output request must NOT be pruned',
+  );
+  assert.ok(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, 'receipt-recent'),
+    ),
+    'recent creation receipt within 7d must be preserved',
+  );
+  assert.ok(
+    await timed.storage.transaction(context, (tx) =>
+      tx.get(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, 'receipt-other-principal'),
+    ),
+    'other principal creation receipt must not be pruned',
+  );
 });

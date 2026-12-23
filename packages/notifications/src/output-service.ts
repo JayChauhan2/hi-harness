@@ -55,6 +55,15 @@ interface Record extends OutputResult {
 }
 type Engaged = Record & { engagement: NonNullable<Record['engagement']> };
 const engagementWindow = 24 * 60 * 60_000;
+const humanTaskCreationReceiptRetentionMs = 7 * 24 * 60 * 60 * 1000;
+const humanTaskCreationReceiptPruneMaxPages = 50;
+const terminalReceiptOutputStatuses = new Set<OutputResult['status']>([
+  'written',
+  'suppressed',
+  'cancelled',
+  'expired',
+  'failed',
+]);
 export interface OutputFacts {
   /** A single user-visible receipt for this verified item revision in the current run. */
   receiptKey?: string;
@@ -1502,6 +1511,46 @@ export function createOutputService(deps: OutputDependencies): OutputService {
     presenceScans.set(owner, { at, work });
     if (presenceScans.size > 256) presenceScans.delete(presenceScans.keys().next().value!);
   }
+  async function pruneStaleHumanTaskCreationReceipts(context: RequestContext) {
+    const cutoffMs = +now() - humanTaskCreationReceiptRetentionMs;
+    let cursor: string | undefined;
+    for (let pages = 0; pages < humanTaskCreationReceiptPruneMaxPages && !closed; pages++) {
+      const nextCursor = await tx(context, async (t) => {
+        const page = await t.list<HumanTaskCreationReceipt>(
+          HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+          { limit: 100, ...(cursor ? { cursor } : {}) },
+        );
+        const candidates = page.items.filter((row) => {
+          if (row.value.principalId !== context.principalId) return false;
+          const createdAt = Date.parse(row.value.createdAt);
+          return Number.isFinite(createdAt) && createdAt < cutoffMs;
+        });
+        const requestIds = [
+          ...new Set(
+            candidates
+              .map((row) => row.value.noticeRequestId)
+              .filter((requestId): requestId is string => Boolean(requestId)),
+          ),
+        ];
+        const linked = requestIds.length
+          ? new Map(
+              (await t.getMany<Record>(collection, requestIds)).map((row) => [row.id, row.value]),
+            )
+          : new Map<string, Record>();
+        for (const row of candidates) {
+          const requestId = row.value.noticeRequestId;
+          if (requestId) {
+            const linkedRequest = linked.get(requestId);
+            if (linkedRequest && !terminalReceiptOutputStatuses.has(linkedRequest.status)) continue;
+          }
+          await t.delete(HUMAN_TASK_CREATION_RECEIPTS_COLLECTION, row.id);
+        }
+        return page.nextCursor;
+      });
+      if (!nextCursor) break;
+      cursor = nextCursor;
+    }
+  }
   const service: OutputService = {
     reviewModels: deps.reviewModels ?? (async () => ({ options: [], incomplete: false })),
     observePresence(context, sample) {
@@ -2143,6 +2192,11 @@ export function createOutputService(deps: OutputDependencies): OutputService {
       await engage(context, 'attention', expire);
       for (const r of await tx(context, (t) => indexed(t, context, { kind: 'attention' })))
         if (r.engagement && !r.engagement.closed) watchEngagement(context, r);
+      try {
+        await pruneStaleHumanTaskCreationReceipts(context);
+      } catch (error) {
+        deps.onError(error);
+      }
     },
     isIdle: () => jobs.size === 0 && claiming.size === 0 && observing.size === 0,
     async close() {

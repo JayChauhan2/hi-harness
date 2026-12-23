@@ -78,6 +78,9 @@ export function formatHumanTaskCreatedNotice(input: {
   return details ? `New to-do: "${title}" (${details})` : `New to-do: "${title}"`;
 }
 
+export const HUMAN_TASK_NOTICE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
+const HUMAN_TASK_NOTICE_PRUNE_MAX_PAGES = 50;
+
 /**
  * Reconciles host-persisted pending Main notices for Goal background human Task creations.
  * Delivery reads the frozen notice intent from SQLite and reconciles independently of tool replay.
@@ -88,10 +91,12 @@ export function createHumanTaskNoticeSync(options: {
   locale: () => Promise<DisplayLanguage> | DisplayLanguage;
   timezone?: string;
   now?: () => Date;
+  retentionMs?: number;
   onError?(error: unknown): void;
 }) {
   const { storage } = options;
   const now = options.now ?? (() => new Date());
+  const retentionMs = options.retentionMs ?? HUMAN_TASK_NOTICE_RETENTION_MS;
   const resolveConversations = () =>
     typeof options.conversations === 'function' ? options.conversations() : options.conversations;
   const inFlight = new Map<string, Promise<boolean>>();
@@ -190,6 +195,35 @@ export function createHumanTaskNoticeSync(options: {
       } catch (error) {
         options.onError?.(error);
       }
+    }
+    try {
+      await pruneDeliveredNotices(context);
+    } catch (error) {
+      options.onError?.(error);
+    }
+  }
+
+  async function pruneDeliveredNotices(context: RequestContext): Promise<void> {
+    const cutoffMs = now().getTime() - retentionMs;
+    let cursor: string | undefined;
+    for (let pages = 0; pages < HUMAN_TASK_NOTICE_PRUNE_MAX_PAGES; pages++) {
+      const nextCursor = await storage.transaction(context, async (tx) => {
+        const page = await tx.list<HumanTaskNoticeRecord>(HUMAN_TASK_NOTICES_COLLECTION, {
+          limit: 100,
+          ...(cursor ? { cursor } : {}),
+        });
+        for (const row of page.items) {
+          const record = row.value;
+          if (record.principalId !== context.principalId) continue;
+          if (record.status !== 'delivered') continue;
+          const settledAt = Date.parse(record.deliveredAt ?? record.createdAt);
+          if (!Number.isFinite(settledAt) || settledAt >= cutoffMs) continue;
+          await tx.delete(HUMAN_TASK_NOTICES_COLLECTION, row.id);
+        }
+        return page.nextCursor;
+      });
+      if (!nextCursor) break;
+      cursor = nextCursor;
     }
   }
 

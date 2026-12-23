@@ -1032,13 +1032,36 @@ export function createPlanningPlanners(deps: PlanningPlannerDeps): PlannedPlanni
           }
         }
 
-        mutations.push({
-          op: 'entity.delete',
-          entityType: 'task',
-          scope,
-          target: { kind: 'key', key: input.taskId },
-          ...(ownerPrincipalId !== undefined ? { ownerPrincipalId } : {}),
-        });
+        mutations.push(
+          {
+            op: 'entity.delete',
+            entityType: 'task',
+            scope,
+            target: { kind: 'key', key: input.taskId },
+            ...(ownerPrincipalId !== undefined ? { ownerPrincipalId } : {}),
+          },
+          {
+            op: 'record.delete',
+            scope,
+            streamDomain: 'main',
+            collection: HUMAN_TASK_NOTICES_COLLECTION,
+            id: input.taskId,
+          },
+          {
+            op: 'record.delete',
+            scope,
+            streamDomain: 'main',
+            collection: HUMAN_TASK_NOTICES_PENDING_COLLECTION,
+            id: input.taskId,
+          },
+          {
+            op: 'record.delete',
+            scope,
+            streamDomain: 'main',
+            collection: HUMAN_TASK_CREATION_RECEIPTS_COLLECTION,
+            id: input.taskId,
+          },
+        );
 
         await commitMain(scope, mutations, now, current.goalId);
         return {

@@ -62,27 +62,15 @@ export async function rowOutputMessages(
   const rows: MessageView[] = [];
   const refs = query.refs.slice(0, 2);
   for (const conversationId of ids) {
-    const recent = await state.messages({
-      conversationId,
-      latest: true,
-      eventDecision: true,
-      limit: 13,
-    });
-    const taskNotices = await state.messages({
-      conversationId,
-      latest: true,
-      sourceRefPrefix: 'task-created:',
-      excludeTranscriptOnly: true,
-      limit: 13,
-    });
-    const seen = new Set<string>();
-    const selected = [...recent, ...taskNotices]
-      .sort((a, b) => a.seq - b.seq)
-      .filter((m) => {
-        if (seen.has(m.messageId)) return false;
-        seen.add(m.messageId);
-        return visible(m, query);
+    const selected = (
+      await state.messages({
+        conversationId,
+        latest: true,
+        eventDecision: true,
+        limit: 13,
       })
+    )
+      .filter((m) => visible(m, query))
       .slice(-12);
     for (const id of refs) {
       if (selected.some((m) => m.messageId === id)) continue;

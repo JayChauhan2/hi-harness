@@ -234,7 +234,8 @@ function matchesConversationRowPredicate(
         const allowed =
           obj['role'] !== 'system' ||
           sourceRef.startsWith('goal:') ||
-          sourceRef.startsWith('speak:');
+          sourceRef.startsWith('speak:') ||
+          sourceRef.startsWith('task-created:');
         if (!allowed) return false;
       }
       if (query.cardResponses) {
@@ -246,13 +247,6 @@ function matchesConversationRowPredicate(
         }
       }
       if (query.sourceRef !== undefined && obj['sourceRef'] !== query.sourceRef) return false;
-      if (
-        query.sourceRefPrefix !== undefined &&
-        (typeof obj['sourceRef'] !== 'string' ||
-          !obj['sourceRef'].startsWith(query.sourceRefPrefix))
-      ) {
-        return false;
-      }
       if (query.steeringRunId !== undefined) {
         const steering = asRecordObject(obj['steering']);
         if (steering?.['runId'] !== query.steeringRunId) return false;
