@@ -86,12 +86,20 @@ test('hh-horizon built-in skill is discovered with valid metadata, assets, and t
     doc.content,
     /`description`、`rules` 和 `schedule` 指令中均明确写入「使用 hh-horizon 技能」/,
   );
+  assert.match(doc.content, /若用户未指定推送时间，定时任务默认设为每日当地 10:10/);
   assert.match(doc.content, /立即读取 `skill\("hh-horizon"\)` 并执行第 1–6 步/);
   assert.ok(
     doc.content.indexOf('【主聊入口铁律（Main Chat 必读）】') <
       doc.content.indexOf('## 交付契约与全局铁律'),
     'Main Chat anti-hijack rule must precede the completion contract',
   );
+
+  // First-run playbook default schedule time must be local 10:10 (never 08:00 or 09:00)
+  const firstRunMd = await readSkillFile(workspace, 'hh-horizon', 'playbooks/first-run.md', {
+    source: 'builtin',
+  });
+  assert.match(firstRunMd, /每日当地 10:10/);
+  assert.doesNotMatch(firstRunMd, /08:00|09:00/);
 
   // Cross-model 6-Step Runbook & completion contract checks in SKILL.md
   assert.match(doc.content, /Step 1/);
