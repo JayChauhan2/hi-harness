@@ -72,8 +72,11 @@ function makePng(width, height, noisy = false) {
         raw[px + 1] = Math.floor((Math.cos(y / 28) * 0.5 + 0.5) * 200 + ((x * 3 + y) % 13));
         raw[px + 2] = Math.floor((x / Math.max(1, width)) * 180 + (y / Math.max(1, height)) * 70);
       } else {
-        raw[px] = Math.floor((x * 255) / Math.max(1, width - 1));
-        raw[px + 1] = Math.floor((y * 255) / Math.max(1, height - 1));
+        // Banded smooth gradient so DEFLATE compresses consecutive rows cleanly (< 10 KiB across OS/zlib)
+        const bx = (x >> 4) * 16;
+        const by = (y >> 4) * 16;
+        raw[px] = Math.floor((bx * 255) / Math.max(1, width - 1));
+        raw[px + 1] = Math.floor((by * 255) / Math.max(1, height - 1));
         raw[px + 2] = 128;
       }
     }
@@ -308,6 +311,8 @@ test('fetchImage saves fitting PNG directly and resizes/compresses large PNG to 
     out: 'note/drafts/2026-12-23/story-1.png',
     dir,
     issueId: '2026-12-23',
+    sipsPath: '/nonexistent/sips',
+    ffmpegPath: '/nonexistent/ffmpeg',
     fetchImpl: async () => makeResponse(smallPng, 200, { 'content-type': 'image/png' }),
   });
   assert.equal(fastRes.ok, true);
@@ -414,6 +419,10 @@ test('fetchImageBatch scales auto-budget across batch sizes, tolerates partial f
   await mkdir(join(dir, 'note', 'drafts'), { recursive: true });
 
   const smallPng = makePng(640, 360, false);
+  assert.ok(
+    smallPng.byteLength <= 90_000,
+    `Expected smooth 640x360 PNG <= 90 KiB batch auto-budget, got ${smallPng.byteLength}`,
+  );
 
   // Batch of 6 items (including 1 failing 404 and query params containing "=")
   const items = Array.from({ length: 6 }, (_, i) => ({
@@ -428,6 +437,8 @@ test('fetchImageBatch scales auto-budget across batch sizes, tolerates partial f
     items,
     dir,
     issueId: '2026-12-23',
+    sipsPath: '/nonexistent/sips',
+    ffmpegPath: '/nonexistent/ffmpeg',
     fetchImpl: async (u) =>
       u.includes('missing.png')
         ? makeResponse('Not Found', 404)
