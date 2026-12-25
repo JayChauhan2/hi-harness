@@ -580,6 +580,25 @@ test('Antigravity driver discovers models and switches via configOptions fallbac
   await harness.closeSession(session.id);
 });
 
+test('Antigravity selects the requested model when a session reports no model information', async (t) => {
+  const harness = createScriptedHarness({ env: { MOCK_ACP_NO_MODEL_INFO: '1' } });
+  t.after(() => harness.dispose());
+
+  const model = { id: 'gemini-4-neon-high' };
+  const session = await harness.createConversation({ model });
+  assert.match((await harness.run(session.id, 'HELLO')).text, /model=gemini-4-neon-high/);
+  await harness.closeSession(session.id);
+  const resumed = await harness.resumeSession(session, { model });
+  assert.match((await harness.run(resumed.id, 'HELLO')).text, /model=gemini-4-neon-high/);
+  await harness.closeSession(resumed.id);
+
+  const rejected = createScriptedHarness({
+    env: { MOCK_ACP_NO_MODEL_INFO: '1', MOCK_REJECT_MODEL: 'gemini-4-neon-high' },
+  });
+  t.after(() => rejected.dispose());
+  await assert.rejects(rejected.createConversation({ model }), /Unknown model ID/);
+});
+
 test('Antigravity driver rejects HTTP MCP tools when peer does not advertise http capability', async (t) => {
   const harness = createScriptedHarness({
     env: { ...process.env, MOCK_ACP_NO_HTTP_MCP: '1' },

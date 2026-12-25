@@ -8,6 +8,8 @@ import { createInterface } from 'node:readline';
 
 const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const configOnly = process.env.MOCK_ACP_CONFIG_ONLY === '1';
+// agy can open sessions without model information or a plan model when it cannot load its catalog.
+const noModelInfo = process.env.MOCK_ACP_NO_MODEL_INFO === '1';
 const noHttpMcp = process.env.MOCK_ACP_NO_HTTP_MCP === '1';
 const noImage = process.env.MOCK_ACP_NO_IMAGE === '1';
 const noAgyMeta = process.env.MOCK_ACP_NO_AGY_META === '1';
@@ -17,7 +19,7 @@ const dropOnSteer = process.env.MOCK_ACP_DROP_ON_STEER === '1';
 const hangSteer = process.env.MOCK_ACP_HANG_STEER === '1';
 const mockVersion = process.env.MOCK_ACP_VERSION || '1.5.27';
 const hasProcessPerSession = process.argv.includes('--process-per-session');
-let currentModel = 'gemini-4-neon-high';
+let currentModel = noModelInfo ? '' : 'gemini-4-neon-high';
 const arg = (name) =>
   process.argv.includes(name) ? process.argv[process.argv.lastIndexOf(name) + 1] : undefined;
 const root = arg('--gemini-dir') ?? join(homedir(), '.gemini');
@@ -148,6 +150,7 @@ rl.on('line', async (line) => {
                     ],
                   },
                 }),
+            ...(noModelInfo && { models: undefined, configOptions: undefined }),
             modes: {
               currentModeId: currentMode,
               availableModes: [
@@ -172,7 +175,7 @@ rl.on('line', async (line) => {
           id: msg.id,
           result: {
             sessionId: sid,
-            models: { currentModelId: currentModel, availableModels: [] },
+            models: noModelInfo ? undefined : { currentModelId: currentModel, availableModels: [] },
             modes: { currentModeId: currentMode, availableModes: [] },
           },
         });
@@ -892,7 +895,9 @@ rl.on('line', async (line) => {
                 type: 'text',
                 text: arg('--activity-log')
                   ? 'OK'
-                  : `model=${currentModel} mode=${currentMode} pps=${hasProcessPerSession ? 1 : 0} sys=${session?.systemPrompt ?? ''} msg=${text}`,
+                  : currentModel
+                    ? `model=${currentModel} mode=${currentMode} pps=${hasProcessPerSession ? 1 : 0} sys=${session?.systemPrompt ?? ''} msg=${text}`
+                    : 'failed to construct executor: plan model not specified; you must specify a valid model',
               },
             },
           },

@@ -833,6 +833,11 @@ export abstract class AcpSessionDriver implements DriverPort {
 
   protected abstract buildStartArgs(context: { hasTools: boolean; modelId?: string }): string[];
 
+  /** Whether `buildStartArgs` selects `modelId`, so a session that reports no model still uses it. */
+  protected selectsModelAtLaunch(): boolean {
+    return false;
+  }
+
   protected mcpBridgeOptions(): AcpMcpBridgeOptions {
     return {
       serverName: `hi-harness-${this.name}`,
@@ -1259,9 +1264,13 @@ export abstract class AcpSessionDriver implements DriverPort {
       const hasNativeModels = nativeModelInfos.length > 0;
       const modelConfig = findAcpModelConfig(result);
       const modelConfigId = modelConfig?.id;
+      const reportedModelId = modelConfig?.currentValue ?? result.models?.currentModelId;
       let activeModelId = hasNativeModels
         ? result.models?.currentModelId
-        : (modelConfig?.currentValue ?? result.models?.currentModelId ?? targetModelId);
+        : (reportedModelId ?? targetModelId);
+      // A peer that reports no model may have none configured, e.g. after failing to load its catalog.
+      const modelUnconfirmed =
+        !hasNativeModels && reportedModelId === undefined && !this.selectsModelAtLaunch();
       if (snapshot.model?.provider) {
         if (!hasNativeModels) throw new Error('model_provider_unavailable');
         targetModelId = this.resolveNativeModelId(snapshot.model, nativeModelInfos);
@@ -1273,7 +1282,7 @@ export abstract class AcpSessionDriver implements DriverPort {
           throw new Error('model_provider_unavailable');
       }
       const initialModelId = activeModelId;
-      if (targetModelId && targetModelId !== activeModelId) {
+      if (targetModelId && (targetModelId !== activeModelId || modelUnconfirmed)) {
         await this.applySessionModel(
           client,
           nativeId,
