@@ -202,6 +202,7 @@ export interface AcpSessionResult {
 }
 
 export interface AcpStartOptions {
+  signal?: AbortSignal;
   command: string;
   args: readonly string[];
   cwd: string;
@@ -241,6 +242,7 @@ export class AcpClient {
   private closedPromise: Promise<void>;
   private buffer = Buffer.alloc(0);
   private stopped = false;
+  onPromptResult?: (result: AcpPromptResult) => void;
   onNotification?: (method: string, params: unknown) => void;
   onServerRequest?: (method: string, params: unknown) => Promise<unknown>;
 
@@ -280,6 +282,7 @@ export class AcpClient {
     client: AcpClient;
     info: AcpInitializeResult;
   }> {
+    options.signal?.throwIfAborted();
     const child = spawn(options.command, options.args, {
       cwd: options.cwd,
       env: sanitizedEnv(options.env),
@@ -287,6 +290,12 @@ export class AcpClient {
       windowsHide: true,
     });
     const client = new AcpClient(child);
+    const { signal } = options;
+    if (signal) {
+      const abort = () => void client.stop().catch(() => {});
+      signal.addEventListener('abort', abort, { once: true });
+      client.disposeOnClose(async () => signal.removeEventListener('abort', abort));
+    }
     try {
       const info = await client.request<AcpInitializeResult>(
         'initialize',
@@ -397,6 +406,8 @@ export class AcpClient {
       this.pending.set(id, {
         resolve: (value) => {
           clearTimeout(timer);
+          // The next notification can arrive in this same stdout read, before promise handlers run.
+          if (method === 'session/prompt') this.onPromptResult?.(value as AcpPromptResult);
           resolve(value as T);
         },
         reject: (error) => {
@@ -904,6 +915,9 @@ export abstract class AcpSessionDriver implements DriverPort {
     return false;
   }
 
+  /** Opt in only for peers that report a failed executor as a successful text turn. */
+  protected readonly modelStartupDiagnostic?: string;
+
   protected async applySessionModel(
     client: AcpClient,
     nativeId: string,
@@ -965,6 +979,7 @@ export abstract class AcpSessionDriver implements DriverPort {
     });
     const env = await this.buildEnv(signal, sessionEnv, cwd);
     const started = await this.launchClient({
+      ...(signal ? { signal } : {}),
       command,
       args,
       cwd,
@@ -1148,17 +1163,22 @@ export abstract class AcpSessionDriver implements DriverPort {
     await this.track(this.open(snapshot, nativeId));
   }
 
-  private async open(snapshot: Snapshot, resumeId?: string): Promise<string> {
+  private async open(
+    snapshot: Snapshot,
+    resumeId?: string,
+    replacing?: AcpManagedSession,
+    signal?: AbortSignal,
+  ): Promise<string> {
     if (this.disposed) throw new Error('Driver disposed');
     this.mapPermissionMode(snapshot.permission);
     const cwd = snapshot.cwd ?? this.options.cwd;
-    const targetModelId = snapshot.model?.id ?? this.options.model;
+    const targetModelId = replacing?.activeModelId ?? snapshot.model?.id ?? this.options.model;
     const bridge = snapshot.tools.length
       ? await AcpMcpHttpBridge.start(snapshot.tools, this.mcpBridgeOptions())
       : undefined;
     let client: AcpClient | undefined;
     try {
-      const started = await this.startClient(cwd, snapshot.env, undefined, {
+      const started = await this.startClient(cwd, snapshot.env, signal, {
         hasTools: Boolean(bridge),
         ...(targetModelId ? { modelId: targetModelId } : {}),
       });
@@ -1204,8 +1224,10 @@ export abstract class AcpSessionDriver implements DriverPort {
       const modelConfigId = modelConfig?.id;
       let activeModelId = hasNativeModels
         ? result.models?.currentModelId
-        : (modelConfig?.currentValue ?? result.models?.currentModelId ?? targetModelId);
-      const initialModelId = activeModelId;
+        : (modelConfig?.currentValue ??
+          result.models?.currentModelId ??
+          (this.modelStartupDiagnostic ? undefined : targetModelId));
+      const initialModelId = replacing ? replacing.initialModelId : activeModelId;
       if (targetModelId && targetModelId !== activeModelId) {
         await this.applySessionModel(
           client,
@@ -1215,6 +1237,10 @@ export abstract class AcpSessionDriver implements DriverPort {
           !hasNativeModels && Boolean(modelConfigId),
         );
         activeModelId = targetModelId;
+      }
+
+      if (this.modelStartupDiagnostic && !activeModelId?.trim()) {
+        throw new Error(this.modelStartupDiagnostic);
       }
 
       const availableModes = result.modes?.availableModes;
@@ -1227,7 +1253,15 @@ export abstract class AcpSessionDriver implements DriverPort {
         result.modes?.currentModeId,
       );
 
-      if (this.disposed || this.sessions.has(nativeId)) {
+      if (
+        replacing &&
+        (nativeId !== resumeId ||
+          this.sessions.get(nativeId) !== replacing ||
+          replacing.run?.cancelled)
+      ) {
+        throw new Error('ACP session changed during recovery');
+      }
+      if (this.disposed || (!replacing && this.sessions.has(nativeId))) {
         await client.request('session/close', { sessionId: nativeId }, 5_000).catch(() => {});
         throw new Error(this.disposed ? 'Driver disposed' : `${this.label} session already exists`);
       }
@@ -1247,8 +1281,9 @@ export abstract class AcpSessionDriver implements DriverPort {
         ...(!supportsNativeAppend && snapshot.systemPrompt
           ? { pendingSystemPrompt: snapshot.systemPrompt }
           : {}),
-        allowedKinds: new Set(),
+        allowedKinds: new Set(replacing?.allowedKinds),
       };
+      if (replacing?.run) session.run = replacing.run;
       this.sessions.set(nativeId, session);
       return nativeId;
     } catch (error) {
@@ -1312,8 +1347,9 @@ export abstract class AcpSessionDriver implements DriverPort {
     execution?: DriverExecution,
     inputBlocks?: PromptInputBlocks,
   ): Promise<RunResult> {
-    const session = this.sessions.get(nativeId);
-    if (!session) throw new Error('Native session not bound');
+    const bound = this.sessions.get(nativeId);
+    if (!bound) throw new Error('Native session not bound');
+    let session = bound;
     if (session.quarantined) throw new Error(`${this.label} session retired after cancellation`);
     if (session.run) throw new Error(`${this.label} session busy`);
     if (!session.client.alive) throw new AcpTransportError('runtime_connection_lost');
@@ -1335,6 +1371,26 @@ export abstract class AcpSessionDriver implements DriverPort {
     let idleTimer: ReturnType<typeof setTimeout> | undefined;
     let cancelTimer: ReturnType<typeof setTimeout> | undefined;
     let text = '';
+    const diagnostic = this.modelStartupDiagnostic;
+    let replaySafe = true;
+    let recovering: AbortController | undefined;
+    let held = '';
+    let streaming = false;
+    let startupText = false;
+    const onPromptResult = (result: AcpPromptResult) => {
+      if (
+        diagnostic &&
+        held.trim() === diagnostic &&
+        (result?.stopReason === 'end_turn' || result?.stopReason === undefined)
+      ) {
+        startupText = true;
+        text = held = '';
+      }
+    };
+    const invoke: ToolInvoker = (...args) => {
+      replaySafe = false;
+      return callTool(...args);
+    };
     const activeNativeTools = new Map<string, { name: string }>();
 
     const run: NonNullable<AcpManagedSession['run']> = {
@@ -1362,6 +1418,7 @@ export abstract class AcpSessionDriver implements DriverPort {
       requestAbort() {
         if (run.finished || run.cancelled) return;
         run.cancelled = true;
+        recovering?.abort();
         for (const id of run.approvals) execution?.expireApproval(id);
         run.activity();
         // Quarantine and stop the underlying child if `session/prompt` refuses to settle in time,
@@ -1375,12 +1432,12 @@ export abstract class AcpSessionDriver implements DriverPort {
       },
     };
     session.run = run;
-    session.bridge?.activate(callTool);
+    session.bridge?.activate(invoke);
 
     const onAbort = () => run.requestAbort();
     signal?.addEventListener('abort', onAbort, { once: true });
 
-    session.client.onNotification = (method, params) => {
+    const onNotification: AcpClient['onNotification'] = (method, params) => {
       if (run.finished || method !== 'session/update') return;
       const rec = asAcpRecord(params);
       if (rec?.sessionId !== nativeId) return;
@@ -1388,6 +1445,7 @@ export abstract class AcpSessionDriver implements DriverPort {
       if (!update) return;
 
       const kind = update.sessionUpdate;
+      if (kind !== 'agent_message_chunk' && kind !== 'usage_update') replaySafe = false;
       if (kind === 'agent_message_chunk' || kind === 'agent_thought_chunk') {
         const content = asAcpRecord(update.content);
         const chunk = typeof content?.text === 'string' ? content.text : '';
@@ -1396,7 +1454,15 @@ export abstract class AcpSessionDriver implements DriverPort {
         run.notifyPeerActivity();
         if (kind === 'agent_message_chunk') {
           text += chunk;
-          execution?.emit({ type: 'text.delta', itemId: run.id + ':msg', text: chunk });
+          // Hold only a possible standalone diagnostic, including across chunk boundaries.
+          if (!streaming && diagnostic && diagnostic.startsWith(text.trim())) {
+            held = text;
+          } else {
+            streaming = true;
+            replaySafe = false;
+            execution?.emit({ type: 'text.delta', itemId: run.id + ':msg', text: held + chunk });
+            held = '';
+          }
         }
         return;
       }
@@ -1456,7 +1522,7 @@ export abstract class AcpSessionDriver implements DriverPort {
       }
     };
 
-    session.client.onServerRequest = async (method, params) => {
+    const onServerRequest: AcpClient['onServerRequest'] = async (method, params) => {
       if (method !== 'session/request_permission') {
         throw new Error('Unsupported ACP server request: ' + method);
       }
@@ -1477,6 +1543,7 @@ export abstract class AcpSessionDriver implements DriverPort {
       run.activity();
       run.notifyPeerActivity();
 
+      replaySafe = false;
       const toolCall = asAcpRecord(rec?.toolCall);
       if (session.bridge && toolCall && this.isHostMcpToolCall(toolCall, session.snapshot.tools)) {
         return selected(allowOnceOption?.optionId);
@@ -1530,6 +1597,9 @@ export abstract class AcpSessionDriver implements DriverPort {
       }
     };
 
+    if (diagnostic) session.client.onPromptResult = onPromptResult;
+    session.client.onNotification = onNotification;
+    session.client.onServerRequest = onServerRequest;
     try {
       const targetModelId = session.snapshot.model?.id ?? this.options.model;
       if (targetModelId && targetModelId !== session.activeModelId) {
@@ -1580,15 +1650,69 @@ export abstract class AcpSessionDriver implements DriverPort {
         const candidate = current.nextSteer;
         if (candidate) await candidate.resolution;
 
-        if (candidate?.steerStatus === 'accepted') {
+        const rpc = current.failure?.error;
+        const startupFailed =
+          diagnostic &&
+          (startupText || (rpc instanceof AcpRpcError && rpc.message.trim() === diagnostic));
+        if (candidate?.steerStatus === 'accepted' && !startupFailed) {
           const usage = this.extractPromptUsage(result);
           if (usage) execution?.emit({ type: 'usage.updated', usage });
           if (result?.stopReason === 'cancelled') priorCancelled = true;
+          replaySafe = false;
           current = candidate;
           continue;
         }
 
         if (candidate?.failure?.error instanceof AcpTransportError) throw candidate.failure.error;
+        if (startupFailed && !run.cancelled) {
+          session.quarantined = true;
+          startupText = false;
+          if (held.trim() === diagnostic) text = held = '';
+          if (!replaySafe || candidate || run.steering || run.pendingSteer)
+            throw new Error(diagnostic);
+          text = held = '';
+          replaySafe = false;
+          clearTimeout(idleTimer);
+          delete session.client.onPromptResult;
+          delete session.client.onNotification;
+          delete session.client.onServerRequest;
+          session.bridge?.deactivate();
+          await session.bridge?.close();
+          await session.client.stop();
+          if (run.cancelled || this.sessions.get(nativeId) !== session) throw new Error(diagnostic);
+          // Rebuild the worker while keeping the native history and the active run lease.
+          recovering = new AbortController();
+          try {
+            await this.track(this.open(session.snapshot, nativeId, session, recovering.signal));
+          } catch (cause) {
+            // No retry prompt was dispatched, so the outcome is known even on disconnect.
+            throw new Error(diagnostic, { cause });
+          } finally {
+            recovering = undefined;
+          }
+          const replacement = this.sessions.get(nativeId);
+          if (!replacement || replacement.run !== run) throw new Error(diagnostic);
+          session = replacement;
+          if (
+            run.cancelled ||
+            this.disposed ||
+            (inputBlocks?.some((block) => block.type === 'image') &&
+              !session.capabilities?.promptCapabilities?.image)
+          ) {
+            session.quarantined = true;
+            throw new Error(diagnostic);
+          }
+          if (diagnostic) session.client.onPromptResult = onPromptResult;
+          session.client.onNotification = onNotification;
+          session.client.onServerRequest = onServerRequest;
+          session.bridge?.activate(invoke);
+          const retryBlocks = buildAcpPromptBlocks(input, inputBlocks, session.pendingSystemPrompt);
+          delete session.pendingSystemPrompt;
+          run.activity();
+          current = trackPrompt(session.client, nativeId, retryBlocks);
+          run.currentPrompt = current;
+          continue;
+        }
         if (current.failure) {
           const { error } = current.failure;
           if (
@@ -1663,18 +1787,20 @@ export abstract class AcpSessionDriver implements DriverPort {
         ),
       };
     } finally {
+      if (held) execution?.emit({ type: 'text.delta', itemId: run.id + ':msg', text: held });
       run.finished = true;
       run.pendingSteer?.cleanup?.();
       clearTimeout(idleTimer);
       clearTimeout(cancelTimer);
       for (const id of run.approvals) execution?.expireApproval(id);
       signal?.removeEventListener('abort', onAbort);
+      delete session.client.onPromptResult;
       delete session.client.onNotification;
       delete session.client.onServerRequest;
       session.bridge?.deactivate();
       delete session.run;
       if (session.quarantined) {
-        this.sessions.delete(nativeId);
+        if (this.sessions.get(nativeId) === session) this.sessions.delete(nativeId);
         await session.bridge?.close().catch(() => {});
         await session.client.stop().catch(() => {});
       }
